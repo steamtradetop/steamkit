@@ -1,9 +1,15 @@
-//! 交易动作：上架 / 改价 / 撤单 / 发货 / 收货 / 报价确认。
+//! 交易链路原子动作。
 //!
-//! 负责：构造请求、发送、解析结果。
-//! 不负责：对谁发货、是否允许、限额、风控——那些是决策层，必须由使用方各自实现。
+//! 当前包含：
+//! - [`confirmation`]：手机确认条目模型（交易单 / 市场挂单）
+//! - [`steam_guard`]：SDA（shared_secret / identity_secret）算法 —— 验证码生成、
+//!   拉取待确认列表、确认单条 / 批量确认、读确认详情
 //!
-//! 特别注意：报价与发货类动作在本库中只提供「怎么发」，不内置任何「发给谁」的判断。
+//! 凭据一律由调用方通过 `SteamGuardAccount::new` 传入，本库不读取、不保存、不落库。
+//! 何时确认、确认哪些、失败怎么办，属于使用方的决策层。
 
-// 待从私有仓 pro_steam/crates/steam 的 ssellup / buffchange / buffcancel /
-// steamtran / steamaccept / bufftradeconfirm 等动作裁剪进来。
+pub mod confirmation;
+pub mod steam_guard;
+
+pub use confirmation::{Confirmation, ConfirmationType};
+pub use steam_guard::{SessionData, SteamGuardAccount};
