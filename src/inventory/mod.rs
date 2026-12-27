@@ -49,6 +49,10 @@ pub struct KitInventoryEntry {
     pub cname: String,
     pub tradable: i64,
     pub marketable: i64,
+    /// 中文名（`name` 字段）之外的原始类型，如 `Rifle`；空表示响应未提供
+    pub item_type: String,
+    /// 图标文件名片段（`icon_url`），拼 `https://community.cloudflare.steamstatic.com/economy/image/` 使用
+    pub icon_url: String,
     /// 磨损外观（tags 里 category=Exterior）
     pub exterior: Option<String>,
     /// 特殊状态，如 "不可交易"（存在 fraudwarnings 时）
@@ -71,6 +75,12 @@ impl KitInventoryEntry {
         m.insert("cname".into(), Value::String(self.cname.clone()));
         m.insert("tradable".into(), Value::Number(self.tradable.into()));
         m.insert("marketable".into(), Value::Number(self.marketable.into()));
+        if !self.item_type.is_empty() {
+            m.insert("type".into(), Value::String(self.item_type.clone()));
+        }
+        if !self.icon_url.is_empty() {
+            m.insert("icon_url".into(), Value::String(self.icon_url.clone()));
+        }
         if let Some(x) = &self.exterior {
             m.insert("exterior".into(), Value::String(x.clone()));
         }
@@ -174,6 +184,8 @@ fn build_entry(
         e.cname = jstr(d.get("name"));
         e.tradable = ji64(d.get("tradable"));
         e.marketable = ji64(d.get("marketable"));
+        e.item_type = jstr(d.get("type"));
+        e.icon_url = jstr(d.get("icon_url"));
 
         if let Some(tags) = d.get("tags").and_then(Value::as_array) {
             for tag in tags {
