@@ -104,6 +104,21 @@ pub struct BuffSellAsset {
     pub market_hash_name: String,
 }
 
+/// 求购预览结果：create 必须带上这里拿到的 `pay_method` 与 `passback_params`。
+#[derive(Debug, Clone, Default)]
+pub struct BuyPreview {
+    pub pay_method: i64,
+    pub passback_params: String,
+    pub set_cookies: HashMap<String, String>,
+}
+
+/// 求购下单结果。
+#[derive(Debug, Clone, Default)]
+pub struct BuyOrderCreated {
+    pub order_id: String,
+    pub set_cookies: HashMap<String, String>,
+}
+
 /// BUFF 客户端。只持有 HTTP 客户端与可选日志，不持有任何账号凭据。
 pub struct BuffClient {
     client: reqwest::Client,
@@ -409,8 +424,281 @@ impl BuffClient {
         }
     }
 
+    /// 求购预览：BUFF 要求先 preview 拿 `pay_method` / `passback_params`，再 create。
+    /// 价格单位元，BUFF 契约要求一位小数（如 `2.2`）。
+    pub async fn buy_order_preview(
+        &self,
+        cookie: &str,
+        goods_id: i64,
+        price_yuan: f64,
+        num: i64,
+        steamid: &str,
+    ) -> Result<BuyPreview, KitError> {
+        if cookie.trim().is_empty() {
+            return Err(KitError::Auth("missing buff cookie".into()));
+        }
+        if goods_id <= 0 {
+            return Err(KitError::Protocol("missing goods_id".into()));
+        }
+        if price_yuan <= 0.0 {
+            return Err(KitError::Protocol("price must be > 0".into()));
+        }
+        if steamid.trim().is_empty() {
+            return Err(KitError::Protocol("missing steamid".into()));
+        }
+
+        // 抓包契约：所有 ID/价格都是字符串，price 一位小数
+        let body = serde_json::json!({
+            "goods_id": goods_id.to_string(),
+            "game": "csgo",
+            "price": format!("{:.1}", price_yuan),
+            "num": num,
+            "specific": [],
+            "steamid": steamid.to_string()
+        });
+
+        let (text, set_cookies) =
+            self.post_app_with_cookies("/api/market/buy_order/create/preview", cookie, &body).await?;
+
+        let v: Value = serde_json::from_str(&text).map_err(|_| {
+            KitError::Protocol(format!(
+                "buff preview 响应非 JSON: {}",
+                text.chars().take(300).collect::<String>()
+            ))
+        })?;
+        Self::check_code(&v)?;
+
+        let pms: Vec<&Value> = v
+            .pointer("/data/pay_methods")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().collect())
+            .unwrap_or_default();
+        if pms.is_empty() {
+            return Err(KitError::Rejected("preview 无可用支付方式".into()));
+        }
+
+        // 优先 selected=true 的支付方式；没有则取第一个 enough=true 的
+        let mut chosen: Option<(i64, String, bool)> = None;
+        for pm in &pms {
+            if pm.get("selected").and_then(Value::as_bool).unwrap_or(false) {
+                chosen = Some((
+                    pm.get("value").and_then(Value::as_i64).unwrap_or(0),
+                    pm.get("passback_params")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    pm.get("enough").and_then(Value::as_bool).unwrap_or(false),
+                ));
+            }
+        }
+        if chosen.is_none() {
+            for pm in &pms {
+                if pm.get("enough").and_then(Value::as_bool).unwrap_or(false) {
+                    chosen = Some((
+                        pm.get("value").and_then(Value::as_i64).unwrap_or(0),
+                        pm.get("passback_params")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                        true,
+                    ));
+                    break;
+                }
+            }
+        }
+
+        let (pay_method, passback_params, enough) =
+            chosen.ok_or_else(|| KitError::Rejected("preview 无法确定支付方式".into()))?;
+        if !enough {
+            return Err(KitError::Rejected("余额不足（preview: enough=false）".into()));
+        }
+        if pay_method == 0 {
+            return Err(KitError::Protocol("preview 返回的 pay_method 为 0".into()));
+        }
+
+        self.log(&format!(
+            "buff 求购 preview 成功 pay_method={} goods_id={} price={}",
+            pay_method, goods_id, price_yuan
+        ));
+        Ok(BuyPreview {
+            pay_method,
+            passback_params,
+            set_cookies,
+        })
+    }
+
+    /// 创建求购单（APP 形态）。`pay_method` / `passback_params` 来自 [`Self::buy_order_preview`]。
+    pub async fn create_buy_order(
+        &self,
+        cookie: &str,
+        goods_id: i64,
+        price_yuan: f64,
+        num: i64,
+        steamid: &str,
+        pay_method: i64,
+        passback_params: &str,
+    ) -> Result<BuyOrderCreated, KitError> {
+        if cookie.trim().is_empty() {
+            return Err(KitError::Auth("missing buff cookie".into()));
+        }
+        if goods_id <= 0 {
+            return Err(KitError::Protocol("missing goods_id".into()));
+        }
+        if price_yuan <= 0.0 {
+            return Err(KitError::Protocol("price must be > 0".into()));
+        }
+        if steamid.trim().is_empty() {
+            return Err(KitError::Protocol("missing steamid".into()));
+        }
+        if pay_method == 0 {
+            return Err(KitError::Protocol(
+                "missing pay_method（需先调用 buy_order_preview）".into(),
+            ));
+        }
+
+        let mut body = serde_json::json!({
+            "game": "csgo",
+            "goods_id": goods_id.to_string(),
+            "price": format!("{:.1}", price_yuan),
+            "num": num,
+            "allow_tradable_cooldown": false,
+            "specific": [],
+            "pay_method": pay_method.to_string(),
+            "hide_non_epay": false,
+            "steamid": steamid.to_string(),
+            "free_pay": false,
+        });
+        // passback_params 某些支付方式为空，非空才带
+        if !passback_params.is_empty() {
+            if let Some(obj) = body.as_object_mut() {
+                obj.insert(
+                    "passback_params".to_string(),
+                    Value::String(passback_params.to_string()),
+                );
+            }
+        }
+
+        let (text, set_cookies) =
+            self.post_app_with_cookies("/api/market/buy_order/create", cookie, &body).await?;
+
+        let v: Value = serde_json::from_str(&text).map_err(|_| {
+            KitError::Protocol(format!(
+                "buff create 响应非 JSON: {}",
+                text.chars().take(300).collect::<String>()
+            ))
+        })?;
+
+        if let Some(code) = v.get("code").and_then(Value::as_str) {
+            if code != "OK" {
+                let msg = v
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .or_else(|| v.get("msg").and_then(Value::as_str))
+                    .unwrap_or(code);
+                let friendly = match msg {
+                    "该支付方式暂不支持" => "BUFF 端支付方式不接受（pay_method 或账号授权有问题）",
+                    "需要进行身份验证" => "BUFF Cookie 失效，需要重新登录",
+                    "余额不足" => "BUFF 钱包余额不足",
+                    other => other,
+                };
+                return Err(KitError::Rejected(format!("buff create 错误: {}", friendly)));
+            }
+        }
+
+        let order_id = v
+            .pointer("/data/id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        if order_id.is_empty() {
+            return Err(KitError::Protocol(format!(
+                "create 成功但无订单 id: {}",
+                text.chars().take(300).collect::<String>()
+            )));
+        }
+
+        self.log(&format!("buff 求购下单成功 order_id={}", order_id));
+        Ok(BuyOrderCreated {
+            order_id,
+            set_cookies,
+        })
+    }
+
+    /// 开店（开启出售）：先取 csrf_token，再调 `change_state`。
+    /// 注意：`state=0` 是 BUFF 的「开启」值，`auto_offline` 全关。
+    pub async fn open_shop(&self, cookie: &str) -> Result<(), KitError> {
+        if cookie.trim().is_empty() {
+            return Err(KitError::Auth("missing buff cookie".into()));
+        }
+
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let info_url = format!(
+            "{}/account/api/user/info/v2?meta_list=buy_order_state%2Coffline_buy_orders_once_supplied&_={}",
+            BUFF_BASE, ts
+        );
+
+        let resp = self
+            .client
+            .get(&info_url)
+            .header("Cookie", cookie)
+            .header("User-Agent", WEB_UA)
+            .send()
+            .await
+            .map_err(|e| KitError::Network(format!("buff 取 csrf 失败: {}", e)))?;
+        let set_cookies = Self::collect_set_cookies(resp.headers());
+        let csrf = set_cookies.get("csrf_token").cloned().unwrap_or_default();
+        if csrf.is_empty() {
+            return Err(KitError::Auth(
+                "无法获取 CSRF Token（cookie 可能已失效）".into(),
+            ));
+        }
+
+        let body = r#"{"state":"0","auto_offline":"0","auto_offline_hour":"","auto_offline_minute":""}"#;
+        let text = self
+            .client
+            .post(format!("{}/api/market/user_store/change_state", BUFF_BASE))
+            .header("Cookie", cookie)
+            .header("Content-Type", "application/json")
+            .header("X-CSRFToken", csrf)
+            .header("X-Requested-With", "XMLHttpRequest")
+            .header(
+                "Referer",
+                "https://buff.163.com/market/sell_order/on_sale?game=csgo&mode=2,5",
+            )
+            .header("User-Agent", WEB_UA)
+            .body(body.to_string())
+            .send()
+            .await
+            .map_err(|e| KitError::Network(format!("buff 开店请求失败: {}", e)))?
+            .text()
+            .await
+            .map_err(|e| KitError::Network(format!("buff 开店读取响应失败: {}", e)))?;
+
+        if text.contains("\"error\"") {
+            return Err(KitError::Rejected(format!(
+                "buff 开店失败: {}",
+                text.chars().take(200).collect::<String>()
+            )));
+        }
+        self.log("buff 开店成功");
+        Ok(())
+    }
+
     /// 统一的 APP 形态 POST（JSON body），返回原始响应文本。
     async fn post_app(&self, path: &str, cookiebuff: &str, body: &Value) -> Result<String, KitError> {
+        Ok(self.post_app_with_cookies(path, cookiebuff, body).await?.0)
+    }
+
+    /// 同 [`Self::post_app`]，额外带回响应的 Set-Cookie（上层决定是否更新本地 cookie）。
+    async fn post_app_with_cookies(
+        &self,
+        path: &str,
+        cookiebuff: &str,
+        body: &Value,
+    ) -> Result<(String, HashMap<String, String>), KitError> {
         let (app_cookie, app_headers) = build_app_cookie_and_headers(cookiebuff);
         let url = format!("{}{}", BUFF_BASE, path);
         let mut req = self
@@ -427,9 +715,12 @@ impl BuffClient {
             .send()
             .await
             .map_err(|e| KitError::Network(format!("buff {} 请求失败: {}", path, e)))?;
-        resp.text()
+        let set_cookies = Self::collect_set_cookies(resp.headers());
+        let text = resp
+            .text()
             .await
-            .map_err(|e| KitError::Network(format!("buff {} 读取响应失败: {}", path, e)))
+            .map_err(|e| KitError::Network(format!("buff {} 读取响应失败: {}", path, e)))?;
+        Ok((text, set_cookies))
     }
 
     fn check_code(data: &Value) -> Result<(), KitError> {
