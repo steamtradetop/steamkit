@@ -3,7 +3,7 @@
 //! 背景：旧接口 `/market/mylistings`、`/market/myhistory/render` 已被 Steam 改版下线，
 //! 新版前端统一走：
 //!   `GET https://steamcommunity.com/market/actions?q=<方法名>&qp=<参数JSON数组>`
-//!   固定 header `x-valve-request-type: queryAction`
+//!   **不要**带 `x-valve-request-type: queryAction`（见 [`kit_query_action`] 注释：带上会被 429）
 //!
 //! 已验证方法：
 //! - `QueryMyListings` qp=`[start, count, {"bGetAllData":true,"category":"active"}]`
@@ -136,7 +136,9 @@ pub async fn kit_query_action(
             .get(url)
             .query(&[("q", method), ("qp", qp_str.as_str())])
             .header("Cookie", cookie)
-            .header("x-valve-request-type", "queryAction")
+            // 不带 `x-valve-request-type: queryAction`：实测带上它反而被 Steam 按出口惩罚成
+            // 429 空体（同一 cookie / 同一 URL，去掉后立刻 200 且返回同样的
+            // `{"data":{"eResult":1,"rgItems":[...],"cTotal":N}}`）。
             .header("Accept", "application/json, text/javascript, */*; q=0.01")
             .header("Accept-Language", "en-US,en;q=0.9")
             // 显式 identity 抑制 gzip feature 自动加的 accept-encoding，
