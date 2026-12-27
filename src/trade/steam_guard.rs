@@ -382,3 +382,51 @@ fn generate_device_id(steam_id: &str) -> String {
         &hexed_steam_id[20..32]
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SHARED: &str = "cnOgv/KdpLoP6Nbh0GMkXkPXALQ=";
+    const IDENTITY: &str = "YJdvKxD+T3cNSS5wRqQBQZQ8X3E=";
+
+    #[test]
+    fn one_time_code_is_five_alphabet_chars_and_stable_in_slice() {
+        let a = generate_one_time_code(SHARED, 1_700_000_000);
+        let b = generate_one_time_code(SHARED, 1_700_000_001);
+        assert_eq!(a, b, "同一 30s 时间片内应稳定");
+        assert_eq!(a.len(), 5);
+        assert!(a.chars().all(|c| "23456789BCDFGHJKMNPQRTVWXY".contains(c)));
+    }
+
+    #[test]
+    fn one_time_code_changes_across_slices() {
+        assert_ne!(
+            generate_one_time_code(SHARED, 1_700_000_000),
+            generate_one_time_code(SHARED, 1_700_000_030)
+        );
+    }
+
+    #[test]
+    fn confirmation_key_is_stable_and_tag_sensitive() {
+        let k1 = generate_confirmation_key(IDENTITY, "conf", 1_700_000_000);
+        let k2 = generate_confirmation_key(IDENTITY, "conf", 1_700_000_000);
+        let k3 = generate_confirmation_key(IDENTITY, "market", 1_700_000_000);
+        assert_eq!(k1, k2);
+        assert_ne!(k1, k3);
+        assert!(!k1.is_empty());
+    }
+
+    #[test]
+    fn device_id_shape() {
+        let d = generate_device_id("76561198000000000");
+        assert!(d.starts_with("android:"));
+        assert_eq!(d.len(), "android:".len() + 36);
+    }
+
+    #[test]
+    fn invalid_base64_yields_empty() {
+        assert_eq!(generate_one_time_code("!!!", 1_700_000_000), "");
+        assert_eq!(generate_confirmation_key("!!!", "conf", 1_700_000_000), "");
+    }
+}
