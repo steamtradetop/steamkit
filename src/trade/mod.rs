@@ -9,9 +9,11 @@
 //! 何时确认、确认哪些、失败怎么办，属于使用方的决策层。
 
 pub mod confirmation;
+pub mod incoming;
 pub mod offer;
 pub mod steam_guard;
 
 pub use confirmation::{KitConfirmation, KitConfirmationType};
+pub use incoming::{KitIncomingOffer, KitOfferPageClient};
 pub use offer::{kit_sessionid_from_cookie, KitOfferSendResult, KitTradeAsset, KitTradeOfferClient};
 pub use steam_guard::{KitSessionData, KitSteamGuardAccount};

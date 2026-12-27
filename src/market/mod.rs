@@ -20,9 +20,11 @@ use crate::login::KitLogger;
 use crate::KitError;
 
 pub mod actions;
+pub mod history;
 pub mod orders;
 
 pub use orders::{KitBuyOrder, KitBuyOrderScan, KitSellOrder, KitSellOrderScan, KitWalletInfo};
+pub use history::{KitMarketEvent, KitMarketHistoryScan};
 
 const SELL_URL: &str = "https://steamcommunity.com/market/sellitem/";
 const REMOVE_URL: &str = "https://steamcommunity.com/market/removelisting";
@@ -66,6 +68,11 @@ impl KitMarketClient {
             .build()
             .map_err(|e| KitError::Network(format!("failed to build HTTP client: {}", e)))?;
         Ok(Self { client, logger })
+    }
+
+    /// 供本 crate 其他模块（history / orders）写日志用。
+    pub(crate) fn log_line(&self, msg: &str) {
+        self.log(msg);
     }
 
     fn log(&self, msg: &str) {
