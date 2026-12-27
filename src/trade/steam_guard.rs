@@ -13,6 +13,7 @@ use sha1::Sha1;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::confirmation::{KitConfirmation, KitConfirmationType};
+use crate::{kit_normalize_proxy, KitError};
 
 /// HMAC-SHA1 类型别名
 type HmacSha1 = Hmac<Sha1>;
@@ -61,6 +62,26 @@ impl KitSteamGuardAccount {
             fully_enrolled: false,
             client: Some(reqwest::Client::new()),
         }
+    }
+
+    /// 给确认/守卫请求配代理。
+    ///
+    /// Steam 账号相关请求必须走账号自己的出口（同一账号多个出口会触发风控/429），
+    /// 所以这里允许注入代理；传 `None` 保持直连。`socks5://` 会归一成 `socks5h://`，
+    /// 避免在本地解析 DNS。
+    pub fn with_proxy(mut self, proxy: Option<&str>) -> Result<Self, KitError> {
+        let client = match proxy {
+            None => reqwest::Client::new(),
+            Some(url) => reqwest::Client::builder()
+                .proxy(
+                    reqwest::Proxy::all(kit_normalize_proxy(url))
+                        .map_err(|e| KitError::Protocol(format!("代理地址非法: {e}")))?,
+                )
+                .build()
+                .map_err(|e| KitError::Network(format!("HTTP 客户端初始化失败: {e}")))?,
+        };
+        self.client = Some(client);
+        Ok(self)
     }
 
     /// 生成 Steam 守卫验证码（二次验证码）
@@ -388,6 +409,24 @@ mod tests {
 
     const SHARED: &str = "cnOgv/KdpLoP6Nbh0GMkXkPXALQ=";
     const IDENTITY: &str = "YJdvKxD+T3cNSS5wRqQBQZQ8X3E=";
+
+    #[test]
+    fn with_proxy_accepts_none_socks5_and_rejects_garbage() {
+        let acc = || {
+            KitSteamGuardAccount::new(
+                "user".into(),
+                SHARED.into(),
+                IDENTITY.into(),
+                "76561198000000000".into(),
+            )
+        };
+        // 直连（None）与常规代理都应当能建出客户端；代理地址非法要在构造期报错，
+        // 不要等到发请求才暴露。
+        assert!(acc().with_proxy(None).is_ok());
+        assert!(acc().with_proxy(Some("socks5://127.0.0.1:1080")).is_ok());
+        assert!(acc().with_proxy(Some("http://127.0.0.1:7890")).is_ok());
+        assert!(acc().with_proxy(Some("not a url")).is_err());
+    }
 
     #[test]
     fn one_time_code_is_five_alphabet_chars_and_stable_in_slice() {
