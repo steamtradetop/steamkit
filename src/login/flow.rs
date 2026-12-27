@@ -90,9 +90,9 @@ impl<S: KitAccountStore, L: KitLogger> KitSteamLogin<S, L> {
         if no_proxy {
             builder = builder.no_proxy();
         } else if let Some(url) = proxy {
-            let url = url.trim();
+            let url = crate::kit_normalize_proxy(url);
             if !url.is_empty() {
-                let p = reqwest::Proxy::all(url)
+                let p = reqwest::Proxy::all(&url)
                     .map_err(|e| format!("invalid proxy '{}': {}", url, e))?;
                 builder = builder.proxy(p);
             }

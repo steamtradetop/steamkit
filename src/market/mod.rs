@@ -55,7 +55,8 @@ impl KitMarketClient {
             .user_agent(USER_AGENT);
         builder = match proxy.map(str::trim).filter(|p| !p.is_empty()) {
             Some(url) => {
-                let p = reqwest::Proxy::all(url)
+                let url = crate::kit_normalize_proxy(url);
+                let p = reqwest::Proxy::all(&url)
                     .map_err(|e| KitError::Network(format!("invalid proxy '{}': {}", url, e)))?;
                 builder.proxy(p)
             }

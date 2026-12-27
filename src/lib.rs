@@ -45,3 +45,44 @@ impl std::fmt::Display for KitError {
 impl std::error::Error for KitError {}
 
 pub type KitResult<T> = Result<T, KitError>;
+
+/// 代理地址规整：把 `socks5://` 升级成 `socks5h://`。
+///
+/// 两者的区别只在域名解析发生的位置：`socks5` 由本机解析域名，
+/// `socks5h` 交给代理端解析。走 Steam / BUFF 时若用 `socks5`，
+/// DNS 会在本机暴露，且解析结果可能与代理出口不匹配。
+/// 各 `new` 构造器在建立连接前都过一遍本函数，调用方传哪种写法都行。
+pub fn kit_normalize_proxy(url: &str) -> String {
+    let t = url.trim();
+    let lower = t.to_ascii_lowercase();
+    if lower.starts_with("socks5://") {
+        // 按长度切，保留原始大小写的主体部分
+        format!("socks5h://{}", &t["socks5://".len()..])
+    } else {
+        t.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::kit_normalize_proxy;
+
+    #[test]
+    fn normalizes_socks5_to_socks5h() {
+        assert_eq!(
+            kit_normalize_proxy("socks5://1.2.3.4:1080"),
+            "socks5h://1.2.3.4:1080"
+        );
+        assert_eq!(
+            kit_normalize_proxy(" SOCKS5://user:pass@host:1080 "),
+            "socks5h://user:pass@host:1080"
+        );
+    }
+
+    #[test]
+    fn keeps_other_proxy_schemes_untouched() {
+        assert_eq!(kit_normalize_proxy("http://127.0.0.1:7890"), "http://127.0.0.1:7890");
+        assert_eq!(kit_normalize_proxy("socks5h://1.2.3.4:1080"), "socks5h://1.2.3.4:1080");
+        assert_eq!(kit_normalize_proxy("  "), "");
+    }
+}
