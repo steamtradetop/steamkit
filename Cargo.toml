@@ -1,0 +1,14 @@
+[package]
+name = "steam-kit"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Steam 饰品交易基础动作库：登录/SDA、库存读取、上架、改价、发货、收货、报价确认、行情读取与比价"
+repository = "https://cnb.cool/778878/steamkit"
+
+[lib]
+name = "steam_kit"
+
+[dependencies]
+# 骨架阶段刻意留空。只允许公开 crate 依赖，禁止引入任何私有基础库，
+# 否则公开仓与私有仓都无法共用。
