@@ -23,6 +23,8 @@ pub enum KitError {
     Auth(String),
     /// 协议解析失败或响应不符合预期
     Protocol(String),
+    /// 平台明确拒绝（如钱包上限、物品不可交易），重试同一请求无意义
+    Rejected(String),
     /// 平台不支持该动作
     Unsupported(String),
 }
@@ -33,6 +35,7 @@ impl std::fmt::Display for KitError {
             KitError::Network(e) => write!(f, "network: {e}"),
             KitError::Auth(e) => write!(f, "auth: {e}"),
             KitError::Protocol(e) => write!(f, "protocol: {e}"),
+            KitError::Rejected(e) => write!(f, "rejected: {e}"),
             KitError::Unsupported(e) => write!(f, "unsupported: {e}"),
         }
     }
