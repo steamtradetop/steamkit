@@ -16,7 +16,7 @@ const STEAM_CHARS: [u8; 26] = [
 /// `server_time` is optional; when `None`, the local clock is used (works as long as the
 /// machine clock is reasonably synced, which is the normal case for a desktop client).
 /// This is the same algorithm used during login, shared as one implementation.
-pub fn generate_steam_code(shared_secret: &str, server_time: Option<u64>) -> Result<String, String> {
+pub fn kit_generate_steam_code(shared_secret: &str, server_time: Option<u64>) -> Result<String, String> {
     let timestamp = server_time.unwrap_or_else(|| {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -56,7 +56,7 @@ mod tests {
     fn code_is_five_steam_chars() {
         // A valid base64 shared_secret; value correctness depends on time, but shape is fixed.
         let secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
-        let code = generate_steam_code(secret, Some(1_600_000_000)).unwrap();
+        let code = kit_generate_steam_code(secret, Some(1_600_000_000)).unwrap();
         assert_eq!(code.len(), 5);
         assert!(code.bytes().all(|c| STEAM_CHARS.contains(&c)));
     }
@@ -64,8 +64,8 @@ mod tests {
     #[test]
     fn code_changes_across_steps() {
         let secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
-        let a = generate_steam_code(secret, Some(1_600_000_000)).unwrap();
-        let b = generate_steam_code(secret, Some(1_600_000_030)).unwrap();
+        let a = kit_generate_steam_code(secret, Some(1_600_000_000)).unwrap();
+        let b = kit_generate_steam_code(secret, Some(1_600_000_030)).unwrap();
         assert_ne!(a, b);
     }
 
@@ -74,13 +74,13 @@ mod tests {
         let secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
         // 1_600_000_000 and 1_600_000_010 are in the same 30s window
         // (window boundary is ...990 .. ...020 for this timestamp).
-        let a = generate_steam_code(secret, Some(1_600_000_000)).unwrap();
-        let b = generate_steam_code(secret, Some(1_600_000_010)).unwrap();
+        let a = kit_generate_steam_code(secret, Some(1_600_000_000)).unwrap();
+        let b = kit_generate_steam_code(secret, Some(1_600_000_010)).unwrap();
         assert_eq!(a, b);
     }
 
     #[test]
     fn invalid_base64_is_rejected() {
-        assert!(generate_steam_code("not!base64", Some(0)).is_err());
+        assert!(kit_generate_steam_code("not!base64", Some(0)).is_err());
     }
 }

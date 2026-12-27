@@ -18,24 +18,24 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::login::Logger;
+use crate::login::KitLogger;
 use crate::KitError;
 
 /// CS2（原 CS:GO）
-pub const CS2_APPID: i64 = 730;
+pub const KIT_CS2_APPID: i64 = 730;
 /// 普通库存
-pub const CONTEXT_NORMAL: i64 = 2;
+pub const KIT_CONTEXT_NORMAL: i64 = 2;
 /// 上架中库存（Steam 改版后挂单物品在这里）
-pub const CONTEXT_SELLING: i64 = 16;
+pub const KIT_CONTEXT_SELLING: i64 = 16;
 /// 默认扫描的 context 组合
-pub const CONTEXT_IDS: [i64; 2] = [CONTEXT_NORMAL, CONTEXT_SELLING];
+pub const KIT_CONTEXT_IDS: [i64; 2] = [KIT_CONTEXT_NORMAL, KIT_CONTEXT_SELLING];
 
 const INVENTORY_BASE: &str = "https://steamcommunity.com/profiles";
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 /// 一件库存物品（同一 assetid 为一个条目，堆叠走 `amount`）。
 #[derive(Debug, Clone, Default)]
-pub struct InventoryEntry {
+pub struct KitInventoryEntry {
     pub assetid: String,
     pub classid: String,
     pub instanceid: String,
@@ -57,7 +57,7 @@ pub struct InventoryEntry {
     pub selling: bool,
 }
 
-impl InventoryEntry {
+impl KitInventoryEntry {
     /// 转成扁平 JSON（字段口径与既有系统一致：`gameid` 即 appid）。
     pub fn to_json(&self) -> Value {
         let mut m = serde_json::Map::new();
@@ -86,18 +86,18 @@ impl InventoryEntry {
 
 /// 一次完整扫描的结果：成功的条目 + 逐项失败原因。
 #[derive(Debug, Default)]
-pub struct InventoryScan {
-    pub items: Vec<InventoryEntry>,
+pub struct KitInventoryScan {
+    pub items: Vec<KitInventoryEntry>,
     pub errors: Vec<String>,
 }
 
 /// 从 gameid 字符串解析游戏 ID 列表（如 `~440~753~` → `[730, 440, 753]`）。
 /// CS2 永远排第一位。
-pub fn parse_game_ids(gameid_str: &str) -> Vec<i64> {
-    let mut ids = vec![CS2_APPID];
+pub fn kit_parse_game_ids(gameid_str: &str) -> Vec<i64> {
+    let mut ids = vec![KIT_CS2_APPID];
     for part in gameid_str.split('~') {
         if let Ok(id) = part.trim().parse::<i64>() {
-            if id > 0 && id != CS2_APPID && !ids.contains(&id) {
+            if id > 0 && id != KIT_CS2_APPID && !ids.contains(&id) {
                 ids.push(id);
             }
         }
@@ -158,15 +158,15 @@ fn build_entry(
     appid: i64,
     contextid: i64,
     desc: Option<&Value>,
-) -> InventoryEntry {
-    let mut e = InventoryEntry {
+) -> KitInventoryEntry {
+    let mut e = KitInventoryEntry {
         assetid: assetid.to_string(),
         classid: classid.to_string(),
         instanceid: instanceid.to_string(),
         appid,
         contextid,
         amount,
-        selling: contextid == CONTEXT_SELLING,
+        selling: contextid == KIT_CONTEXT_SELLING,
         ..Default::default()
     };
     if let Some(d) = desc {
@@ -202,7 +202,7 @@ fn build_entry(
 }
 
 /// 解析库存响应体（不依赖网络，便于测试）。
-pub fn parse_inventory_body(body: &Value, appid: i64, contextid: i64) -> Vec<InventoryEntry> {
+pub fn kit_parse_inventory_body(body: &Value, appid: i64, contextid: i64) -> Vec<KitInventoryEntry> {
     let mut items = Vec::new();
 
     // 格式1：assets 数组 + descriptions
@@ -266,15 +266,15 @@ pub fn parse_inventory_body(body: &Value, appid: i64, contextid: i64) -> Vec<Inv
 
 /// 库存扫描器。只持有 HTTP 客户端与可选日志，不持有任何账号凭据；
 /// 每次调用由使用方传入 steamid 与 cookie。
-pub struct InventoryScanner {
+pub struct KitInventoryScanner {
     client: reqwest::Client,
-    logger: Option<Arc<dyn Logger>>,
+    logger: Option<Arc<dyn KitLogger>>,
 }
 
-impl InventoryScanner {
+impl KitInventoryScanner {
     /// `proxy = None` 表示直连（与既有生产口径一致：直连出口恒定干净）；
     /// 需要走代理时传完整代理 URL（http/https/socks5）。
-    pub fn new(proxy: Option<&str>, logger: Option<Arc<dyn Logger>>) -> Result<Self, KitError> {
+    pub fn new(proxy: Option<&str>, logger: Option<Arc<dyn KitLogger>>) -> Result<Self, KitError> {
         let mut builder = reqwest::Client::builder()
             .timeout(Duration::from_secs(60))
             .danger_accept_invalid_certs(true)
@@ -310,7 +310,7 @@ impl InventoryScanner {
         cookie: &str,
         appid: i64,
         contextid: i64,
-    ) -> Result<Vec<InventoryEntry>, KitError> {
+    ) -> Result<Vec<KitInventoryEntry>, KitError> {
         let url = format!(
             "{}/{}/inventory/json/{}/{}?l=schinese&count=5000",
             INVENTORY_BASE, steamid, appid, contextid
@@ -363,7 +363,7 @@ impl InventoryScanner {
             return Err(KitError::Auth(format!("Steam 返回错误: {}", msg)));
         }
 
-        let items = parse_inventory_body(&body, appid, contextid);
+        let items = kit_parse_inventory_body(&body, appid, contextid);
         self.log(&format!(
             "inventory parsed appid={} contextid={} items={}",
             appid,
@@ -375,13 +375,13 @@ impl InventoryScanner {
 
     /// 全量扫描：`gameid` 形如 `~440~753~`，CS2 必扫；每个 appid 扫 context 2 与 16。
     /// 单个组合失败不中断，原因收集在 `errors`。
-    pub async fn fetch_all(&self, steamid: &str, cookie: &str, gameid: &str) -> InventoryScan {
-        let mut scan = InventoryScan::default();
-        let app_ids = parse_game_ids(gameid);
+    pub async fn fetch_all(&self, steamid: &str, cookie: &str, gameid: &str) -> KitInventoryScan {
+        let mut scan = KitInventoryScan::default();
+        let app_ids = kit_parse_game_ids(gameid);
         self.log(&format!("inventory scan appids={:?}", app_ids));
 
         for appid in app_ids {
-            for contextid in CONTEXT_IDS {
+            for contextid in KIT_CONTEXT_IDS {
                 match self.fetch_by_context(steamid, cookie, appid, contextid).await {
                     Ok(mut items) => {
                         self.log(&format!(
@@ -417,10 +417,10 @@ mod tests {
 
     #[test]
     fn parse_game_ids_puts_cs2_first() {
-        assert_eq!(parse_game_ids("~440~753~"), vec![730, 440, 753]);
-        assert_eq!(parse_game_ids(""), vec![730]);
+        assert_eq!(kit_parse_game_ids("~440~753~"), vec![730, 440, 753]);
+        assert_eq!(kit_parse_game_ids(""), vec![730]);
         // 去重且 CS2 只出现一次
-        assert_eq!(parse_game_ids("~730~730~440~"), vec![730, 440]);
+        assert_eq!(kit_parse_game_ids("~730~730~440~"), vec![730, 440]);
     }
 
     #[test]
@@ -441,7 +441,7 @@ mod tests {
                 }
             }
         });
-        let items = parse_inventory_body(&body, 730, 2);
+        let items = kit_parse_inventory_body(&body, 730, 2);
         assert_eq!(items.len(), 1);
         let it = &items[0];
         assert_eq!(it.assetid, "111");
@@ -462,7 +462,7 @@ mod tests {
                 "33_2": { "name": "Case", "market_hash_name": "Case", "tradable": 0, "marketable": 1 }
             }
         });
-        let items = parse_inventory_body(&body, 730, 16);
+        let items = kit_parse_inventory_body(&body, 730, 16);
         assert_eq!(items.len(), 1);
         let it = &items[0];
         assert_eq!(it.assetid, "999");
@@ -481,14 +481,14 @@ mod tests {
             "assets": [ { "assetid": "1", "classid": "5", "instanceid": "6", "amount": "1" } ],
             "descriptions": [ { "classid": "5", "instanceid": "6", "market_hash_name": "X" } ]
         });
-        let items = parse_inventory_body(&body, 730, 2);
+        let items = kit_parse_inventory_body(&body, 730, 2);
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].hashname, "X");
     }
 
     #[test]
     fn empty_body_yields_no_items() {
-        let items = parse_inventory_body(&json!({ "success": 1 }), 730, 2);
+        let items = kit_parse_inventory_body(&json!({ "success": 1 }), 730, 2);
         assert!(items.is_empty());
     }
 }

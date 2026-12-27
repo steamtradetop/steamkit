@@ -7,14 +7,14 @@ use serde_json::Value;
 use std::sync::Arc;
 
 use super::proto::*;
-use super::{decrypt_sda, generate_steam_code, AccountStore, Logger};
+use super::{kit_decrypt_sda, kit_generate_steam_code, KitAccountStore, KitLogger};
 use base64::Engine;
 
 const STEAM_API_URL: &str = "https://api.steampowered.com";
 
 /// Login outcome (returned to callers; contains no sensitive token values, only lengths for diagnostics).
 #[derive(Debug, Clone)]
-pub struct LoginOutcome {
+pub struct KitLoginOutcome {
     pub steamid: String,
     pub access_token_len: usize,
     pub refresh_token_len: usize,
@@ -23,19 +23,19 @@ pub struct LoginOutcome {
 
 /// A transfer entry returned by FinalizeLogin.
 #[derive(Debug, Clone)]
-pub struct TransferInfo {
+pub struct KitTransferInfo {
     pub url: String,
     pub nonce: String,
     pub auth: String,
 }
 
 #[derive(Debug, Clone)]
-pub struct FinalizeLoginResult {
-    pub transfer_info: Vec<TransferInfo>,
+pub struct KitFinalizeLoginResult {
+    pub transfer_info: Vec<KitTransferInfo>,
 }
 
 #[derive(Debug)]
-pub enum LoginError {
+pub enum KitLoginError {
     /// Account missing or required fields absent.
     Credential(String),
     /// SDA decryption failed.
@@ -48,22 +48,22 @@ pub enum LoginError {
     NeedManual(String),
 }
 
-impl std::fmt::Display for LoginError {
+impl std::fmt::Display for KitLoginError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            LoginError::Credential(m) => write!(f, "credential error: {}", m),
-            LoginError::Sda(m) => write!(f, "SDA error: {}", m),
-            LoginError::Api(m) => write!(f, "API error: {}", m),
-            LoginError::Store(m) => write!(f, "storage error: {}", m),
-            LoginError::NeedManual(m) => write!(f, "manual action required: {}", m),
+            KitLoginError::Credential(m) => write!(f, "credential error: {}", m),
+            KitLoginError::Sda(m) => write!(f, "SDA error: {}", m),
+            KitLoginError::Api(m) => write!(f, "API error: {}", m),
+            KitLoginError::Store(m) => write!(f, "storage error: {}", m),
+            KitLoginError::NeedManual(m) => write!(f, "manual action required: {}", m),
         }
     }
 }
-impl std::error::Error for LoginError {}
+impl std::error::Error for KitLoginError {}
 
 /// Stateless login service. Storage and logging are injected via traits, so the public
 /// and private repos reuse one single copy of the algorithm.
-pub struct SteamLogin<S: AccountStore, L: Logger> {
+pub struct KitSteamLogin<S: KitAccountStore, L: KitLogger> {
     store: Arc<S>,
     logger: Arc<L>,
     /// SDA decryption salt, supplied by the caller (local client / private deployment).
@@ -72,7 +72,7 @@ pub struct SteamLogin<S: AccountStore, L: Logger> {
     client: reqwest::Client,
 }
 
-impl<S: AccountStore, L: Logger> SteamLogin<S, L> {
+impl<S: KitAccountStore, L: KitLogger> KitSteamLogin<S, L> {
     /// Build the HTTP client.
     ///
     /// - `proxy = Some(url)`: force all requests through that proxy (http/https/socks5).
@@ -135,27 +135,27 @@ impl<S: AccountStore, L: Logger> SteamLogin<S, L> {
 
     /// Full login flow. Takes an account name, loads credentials from the store,
     /// and writes back the refreshed cookie on success.
-    pub async fn login(&self, suser: &str) -> Result<LoginOutcome, LoginError> {
+    pub async fn login(&self, suser: &str) -> Result<KitLoginOutcome, KitLoginError> {
         self.log(&format!("=== Steam Cookie login: {} ===", suser));
 
         // 1. Load credentials (injected storage layer).
         let cred = self.store
             .load(suser)
             .await
-            .map_err(LoginError::Credential)?;
+            .map_err(KitLoginError::Credential)?;
         if cred.password.is_empty() {
-            return Err(LoginError::Credential("account missing password".into()));
+            return Err(KitLoginError::Credential("account missing password".into()));
         }
         if cred.sda.is_empty() {
-            return Err(LoginError::Credential("account missing SDA".into()));
+            return Err(KitLoginError::Credential("account missing SDA".into()));
         }
 
         // 2. Decrypt SDA -> shared_secret (salt is caller-supplied, never hardcoded here).
-        let sda = decrypt_sda(&cred.sda, suser, &self.sda_salt).map_err(LoginError::Sda)?;
+        let sda = kit_decrypt_sda(&cred.sda, suser, &self.sda_salt).map_err(KitLoginError::Sda)?;
         let shared_secret = sda
             .get("shared_secret")
             .and_then(|v| v.as_str())
-            .ok_or_else(|| LoginError::Sda("SDA missing shared_secret".into()))?
+            .ok_or_else(|| KitLoginError::Sda("SDA missing shared_secret".into()))?
             .to_string();
 
         // 3. Server time (for 2FA).
@@ -174,8 +174,8 @@ impl<S: AccountStore, L: Logger> SteamLogin<S, L> {
         if let Some(guard) = session.allowed_confirmations.first() {
             match guard.confirmation_type {
                 x if x == EAuthSessionGuardType::DeviceCode as i32 => {
-                    let code = generate_steam_code(&shared_secret, server_time)
-                        .map_err(LoginError::Sda)?;
+                    let code = kit_generate_steam_code(&shared_secret, server_time)
+                        .map_err(KitLoginError::Sda)?;
                     self.update_auth_session(
                         session.client_id,
                         session.steamid,
@@ -185,7 +185,7 @@ impl<S: AccountStore, L: Logger> SteamLogin<S, L> {
                     self.log("2FA code submitted successfully");
                 }
                 x if x == EAuthSessionGuardType::EmailCode as i32 => {
-                    return Err(LoginError::NeedManual("email verification code required".into()));
+                    return Err(KitLoginError::NeedManual("email verification code required".into()));
                 }
                 _ => self.log("unknown guard type, skipping"),
             }
@@ -194,7 +194,7 @@ impl<S: AccountStore, L: Logger> SteamLogin<S, L> {
         // 7. PollAuth -> token.
         let poll = self.poll_auth_status(session.client_id, &session.request_id, 30).await?;
         if poll.access_token.is_empty() || poll.refresh_token.is_empty() {
-            return Err(LoginError::Api("polling result missing token".into()));
+            return Err(KitLoginError::Api("polling result missing token".into()));
         }
 
         // 8. FinalizeLogin (fallback to access_token on failure).
@@ -218,9 +218,9 @@ impl<S: AccountStore, L: Logger> SteamLogin<S, L> {
         self.store
             .save_cookie(&cred.row_id, &new_cookie, &session.steamid.to_string(), "steam_cookie_login")
             .await
-            .map_err(LoginError::Store)?;
+            .map_err(KitLoginError::Store)?;
 
-        Ok(LoginOutcome {
+        Ok(KitLoginOutcome {
             steamid: session.steamid.to_string(),
             access_token_len: poll.access_token.len(),
             refresh_token_len: poll.refresh_token.len(),
@@ -237,36 +237,36 @@ impl<S: AccountStore, L: Logger> SteamLogin<S, L> {
     fn encrypt_password(
         password: &str,
         rsa: &CAuthenticationGetPasswordRsaPublicKeyResponse,
-    ) -> Result<String, LoginError> {
+    ) -> Result<String, KitLoginError> {
         use num_traits::Num;
         use rsa::{BigUint, Pkcs1v15Encrypt, RsaPublicKey};
         let n = BigUint::from_str_radix(&rsa.publickey_mod, 16)
-            .map_err(|e| LoginError::Api(format!("failed to parse modulus: {}", e)))?;
+            .map_err(|e| KitLoginError::Api(format!("failed to parse modulus: {}", e)))?;
         let e = BigUint::from_str_radix(&rsa.publickey_exp, 16)
-            .map_err(|e| LoginError::Api(format!("failed to parse exponent: {}", e)))?;
-        let key = RsaPublicKey::new(n, e).map_err(|e| LoginError::Api(format!("failed to build public key: {}", e)))?;
+            .map_err(|e| KitLoginError::Api(format!("failed to parse exponent: {}", e)))?;
+        let key = RsaPublicKey::new(n, e).map_err(|e| KitLoginError::Api(format!("failed to build public key: {}", e)))?;
         let mut rng = rand::thread_rng();
         let enc = key
             .encrypt(&mut rng, Pkcs1v15Encrypt, password.as_bytes())
-            .map_err(|e| LoginError::Api(format!("encryption failed: {}", e)))?;
+            .map_err(|e| KitLoginError::Api(format!("encryption failed: {}", e)))?;
         Ok(base64::engine::general_purpose::STANDARD.encode(&enc))
     }
 
-    async fn fetch_rsa_params(&self, username: &str) -> Result<CAuthenticationGetPasswordRsaPublicKeyResponse, LoginError> {
+    async fn fetch_rsa_params(&self, username: &str) -> Result<CAuthenticationGetPasswordRsaPublicKeyResponse, KitLoginError> {
         let data = Self::encode_protobuf(&CAuthenticationGetPasswordRsaPublicKeyRequest {
             account_name: username.to_string(),
         });
         let url = format!("{}/IAuthenticationService/GetPasswordRSAPublicKey/v1/", STEAM_API_URL);
         let resp = self.client.get(&url).query(&[("input_protobuf_encoded", &data)]).send().await
-            .map_err(|e| LoginError::Api(format!("RSA request failed: {}", e)))?;
+            .map_err(|e| KitLoginError::Api(format!("RSA request failed: {}", e)))?;
         let eresult = resp.headers().get("x-eresult").and_then(|v| v.to_str().ok())
             .and_then(|v| v.parse::<i32>().ok()).unwrap_or(0);
         if eresult != 1 {
-            return Err(LoginError::Api(format!("failed to get RSA public key: EResult={}", eresult)));
+            return Err(KitLoginError::Api(format!("failed to get RSA public key: EResult={}", eresult)));
         }
-        let body = resp.bytes().await.map_err(|e| LoginError::Api(format!("failed to read response: {}", e)))?;
+        let body = resp.bytes().await.map_err(|e| KitLoginError::Api(format!("failed to read response: {}", e)))?;
         CAuthenticationGetPasswordRsaPublicKeyResponse::decode(&body[..])
-            .map_err(|e| LoginError::Api(format!("failed to decode response: {}", e)))
+            .map_err(|e| KitLoginError::Api(format!("failed to decode response: {}", e)))
     }
 
     async fn begin_auth_session(
@@ -274,7 +274,7 @@ impl<S: AccountStore, L: Logger> SteamLogin<S, L> {
         username: &str,
         encrypted_password: &str,
         rsa_timestamp: u64,
-    ) -> Result<CAuthenticationBeginAuthSessionViaCredentialsResponse, LoginError> {
+    ) -> Result<CAuthenticationBeginAuthSessionViaCredentialsResponse, KitLoginError> {
         let message = CAuthenticationBeginAuthSessionViaCredentialsRequest {
             device_friendly_name: format!("{} (openscan)", gethostname::gethostname().into_string().unwrap_or_else(|_| "Unknown".into())),
             account_name: username.to_string(),
@@ -290,15 +290,15 @@ impl<S: AccountStore, L: Logger> SteamLogin<S, L> {
         let url = format!("{}/IAuthenticationService/BeginAuthSessionViaCredentials/v1/", STEAM_API_URL);
         let resp = self.client.post(&url)
             .multipart(reqwest::multipart::Form::new().text("input_protobuf_encoded", data))
-            .send().await.map_err(|e| LoginError::Api(format!("BeginAuth request failed: {}", e)))?;
+            .send().await.map_err(|e| KitLoginError::Api(format!("BeginAuth request failed: {}", e)))?;
         let eresult = resp.headers().get("x-eresult").and_then(|v| v.to_str().ok())
             .and_then(|v| v.parse::<i32>().ok()).unwrap_or(0);
-        let body = resp.bytes().await.map_err(|e| LoginError::Api(format!("failed to read response: {}", e)))?;
+        let body = resp.bytes().await.map_err(|e| KitLoginError::Api(format!("failed to read response: {}", e)))?;
         if eresult != 1 {
-            return Err(LoginError::Api(format!("BeginAuth failed: EResult={}", eresult)));
+            return Err(KitLoginError::Api(format!("BeginAuth failed: EResult={}", eresult)));
         }
         CAuthenticationBeginAuthSessionViaCredentialsResponse::decode(&body[..])
-            .map_err(|e| LoginError::Api(format!("failed to decode response: {}", e)))
+            .map_err(|e| KitLoginError::Api(format!("failed to decode response: {}", e)))
     }
 
     async fn update_auth_session(
@@ -307,7 +307,7 @@ impl<S: AccountStore, L: Logger> SteamLogin<S, L> {
         steamid: u64,
         code: &str,
         code_type: EAuthSessionGuardType,
-    ) -> Result<(), LoginError> {
+    ) -> Result<(), KitLoginError> {
         let message = CAuthenticationUpdateAuthSessionWithSteamGuardCodeRequest {
             client_id,
             steamid,
@@ -318,11 +318,11 @@ impl<S: AccountStore, L: Logger> SteamLogin<S, L> {
         let url = format!("{}/IAuthenticationService/UpdateAuthSessionWithSteamGuardCode/v1/", STEAM_API_URL);
         let resp = self.client.post(&url)
             .multipart(reqwest::multipart::Form::new().text("input_protobuf_encoded", data))
-            .send().await.map_err(|e| LoginError::Api(format!("request failed: {}", e)))?;
+            .send().await.map_err(|e| KitLoginError::Api(format!("request failed: {}", e)))?;
         let eresult = resp.headers().get("x-eresult")
             .and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<i32>().ok()).unwrap_or(0);
         if eresult != 1 && eresult != 29 {
-            return Err(LoginError::Api(format!("UpdateAuth failed: EResult={}", eresult)));
+            return Err(KitLoginError::Api(format!("UpdateAuth failed: EResult={}", eresult)));
         }
         Ok(())
     }
@@ -332,7 +332,7 @@ impl<S: AccountStore, L: Logger> SteamLogin<S, L> {
         client_id: u64,
         request_id: &[u8],
         max_polls: usize,
-    ) -> Result<CAuthenticationPollAuthSessionStatusResponse, LoginError> {
+    ) -> Result<CAuthenticationPollAuthSessionStatusResponse, KitLoginError> {
         let url = format!("{}/IAuthenticationService/PollAuthSessionStatus/v1/", STEAM_API_URL);
         for _ in 0..max_polls {
             let message = CAuthenticationPollAuthSessionStatusRequest {
@@ -343,20 +343,20 @@ impl<S: AccountStore, L: Logger> SteamLogin<S, L> {
             let resp = self.client.post(&url)
                 .multipart(reqwest::multipart::Form::new().text("input_protobuf_encoded", data))
                 .send().await
-                .map_err(|e| LoginError::Api(format!("request failed: {}", e)))?;
+                .map_err(|e| KitLoginError::Api(format!("request failed: {}", e)))?;
             let body = resp.bytes().await
-                .map_err(|e| LoginError::Api(format!("failed to read response: {}", e)))?;
+                .map_err(|e| KitLoginError::Api(format!("failed to read response: {}", e)))?;
             let result = CAuthenticationPollAuthSessionStatusResponse::decode(&body[..])
-                .map_err(|e| LoginError::Api(format!("decode failed: {}", e)))?;
+                .map_err(|e| KitLoginError::Api(format!("decode failed: {}", e)))?;
             if !result.refresh_token.is_empty() || !result.access_token.is_empty() {
                 return Ok(result);
             }
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         }
-        Err(LoginError::Api("polling timed out".into()))
+        Err(KitLoginError::Api("polling timed out".into()))
     }
 
-    async fn finalize_login(&self, refresh_token: &str, session_id: &str) -> Result<FinalizeLoginResult, LoginError> {
+    async fn finalize_login(&self, refresh_token: &str, session_id: &str) -> Result<KitFinalizeLoginResult, KitLoginError> {
         let url = "https://login.steampowered.com/jwt/finalizelogin";
         let params = [
             ("nonce", refresh_token),
@@ -364,10 +364,10 @@ impl<S: AccountStore, L: Logger> SteamLogin<S, L> {
             ("redir", "https://steamcommunity.com/login/home/?goto="),
         ];
         let resp = self.client.post(url).form(&params).send().await
-            .map_err(|e| LoginError::Api(format!("FinalizeLogin request failed: {}", e)))?;
-        let body = resp.text().await.map_err(|e| LoginError::Api(format!("failed to read response: {}", e)))?;
+            .map_err(|e| KitLoginError::Api(format!("FinalizeLogin request failed: {}", e)))?;
+        let body = resp.text().await.map_err(|e| KitLoginError::Api(format!("failed to read response: {}", e)))?;
         let json: Value = serde_json::from_str(&body)
-            .map_err(|e| LoginError::Api(format!("failed to parse JSON: {}", e)))?;
+            .map_err(|e| KitLoginError::Api(format!("failed to parse JSON: {}", e)))?;
         let mut transfer_info = Vec::new();
         if let Some(transfers) = json.get("transfer_info").and_then(|v| v.as_array()) {
             for item in transfers {
@@ -376,22 +376,22 @@ impl<S: AccountStore, L: Logger> SteamLogin<S, L> {
                         params.get("nonce").and_then(|v| v.as_str()),
                         params.get("auth").and_then(|v| v.as_str()),
                     ) {
-                        transfer_info.push(TransferInfo { url: url.to_string(), nonce: nonce.to_string(), auth: auth.to_string() });
+                        transfer_info.push(KitTransferInfo { url: url.to_string(), nonce: nonce.to_string(), auth: auth.to_string() });
                     }
                 }
             }
         }
-        Ok(FinalizeLoginResult { transfer_info })
+        Ok(KitFinalizeLoginResult { transfer_info })
     }
 
-    async fn set_token(&self, url: &str, nonce: &str, auth: &str, steamid: u64) -> Result<(), LoginError> {
+    async fn set_token(&self, url: &str, nonce: &str, auth: &str, steamid: u64) -> Result<(), KitLoginError> {
         let params = [
             ("steamID", steamid.to_string()),
             ("auth", auth.to_string()),
             ("nonce", nonce.to_string()),
         ];
         self.client.post(url).form(&params).send().await
-            .map_err(|e| LoginError::Api(format!("SetToken failed: {}", e)))?;
+            .map_err(|e| KitLoginError::Api(format!("SetToken failed: {}", e)))?;
         Ok(())
     }
 
@@ -430,20 +430,20 @@ impl<S: AccountStore, L: Logger> SteamLogin<S, L> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::login::AccountCredential;
+    use crate::login::KitAccountCredential;
 
     // Dummy store satisfying the bounds so we can call associated functions in tests.
     struct DummyStore;
     #[async_trait::async_trait]
-    impl AccountStore for DummyStore {
-        async fn load(&self, _: &str) -> Result<AccountCredential, String> { unimplemented!() }
+    impl KitAccountStore for DummyStore {
+        async fn load(&self, _: &str) -> Result<KitAccountCredential, String> { unimplemented!() }
         async fn save_cookie(&self, _: &str, _: &str, _: &str, _: &str) -> Result<(), String> { unimplemented!() }
     }
 
     #[test]
     fn merge_cookie_replaces_login_secure() {
         let old = "a=1; steam_login_secure=OLD; b=2";
-        let new = SteamLogin::<DummyStore, crate::login::NoopLogger>::merge_cookie(old, "NEW");
+        let new = KitSteamLogin::<DummyStore, crate::login::KitNoopLogger>::merge_cookie(old, "NEW");
         assert!(new.contains("steamLoginSecure=NEW"));
         assert!(!new.contains("OLD"));
         assert!(new.contains("a=1"));
@@ -452,25 +452,25 @@ mod tests {
     #[test]
     fn build_client_with_valid_proxy() {
         // A well-formed proxy URL must build successfully.
-        assert!(SteamLogin::<DummyStore, crate::login::NoopLogger>::build_client_with_options(Some("http://127.0.0.1:7890"), false).is_ok());
+        assert!(KitSteamLogin::<DummyStore, crate::login::KitNoopLogger>::build_client_with_options(Some("http://127.0.0.1:7890"), false).is_ok());
     }
 
     #[test]
     fn build_client_with_invalid_proxy() {
         // A malformed proxy URL must be reported, not silently ignored.
-        assert!(SteamLogin::<DummyStore, crate::login::NoopLogger>::build_client_with_options(Some("not a url"), false).is_err());
+        assert!(KitSteamLogin::<DummyStore, crate::login::KitNoopLogger>::build_client_with_options(Some("not a url"), false).is_err());
     }
 
     #[test]
     fn build_client_without_proxy() {
         // None / empty means follow system or direct connection.
-        assert!(SteamLogin::<DummyStore, crate::login::NoopLogger>::build_client_with_options(None, false).is_ok());
-        assert!(SteamLogin::<DummyStore, crate::login::NoopLogger>::build_client_with_options(Some("  "), false).is_ok());
+        assert!(KitSteamLogin::<DummyStore, crate::login::KitNoopLogger>::build_client_with_options(None, false).is_ok());
+        assert!(KitSteamLogin::<DummyStore, crate::login::KitNoopLogger>::build_client_with_options(Some("  "), false).is_ok());
     }
 
     #[test]
     fn build_client_with_proxy_disabled() {
         // Explicit "off" must be accepted even when a system/env proxy is present.
-        assert!(SteamLogin::<DummyStore, crate::login::NoopLogger>::build_client_with_options(None, true).is_ok());
+        assert!(KitSteamLogin::<DummyStore, crate::login::KitNoopLogger>::build_client_with_options(None, true).is_ok());
     }
 }

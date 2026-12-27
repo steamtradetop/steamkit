@@ -16,20 +16,20 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::login::Logger;
+use crate::login::KitLogger;
 use crate::KitError;
 
 pub mod actions;
 pub mod orders;
 
-pub use orders::{BuyOrder, BuyOrderScan, SellOrder, SellOrderScan, WalletInfo};
+pub use orders::{KitBuyOrder, KitBuyOrderScan, KitSellOrder, KitSellOrderScan, KitWalletInfo};
 
 const SELL_URL: &str = "https://steamcommunity.com/market/sellitem/";
 const REMOVE_URL: &str = "https://steamcommunity.com/market/removelisting";
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 /// 各游戏的默认 contextid（与 Steam 社区市场一致）。
-pub fn context_id_for(appid: i64) -> &'static str {
+pub fn kit_context_id_for(appid: i64) -> &'static str {
     match appid {
         730 => "2",  // CS2
         440 => "2",  // TF2
@@ -40,13 +40,13 @@ pub fn context_id_for(appid: i64) -> &'static str {
 }
 
 /// 市场操作客户端。只持有 HTTP 客户端与可选日志，不持有凭据。
-pub struct MarketClient {
+pub struct KitMarketClient {
     client: reqwest::Client,
-    logger: Option<Arc<dyn Logger>>,
+    logger: Option<Arc<dyn KitLogger>>,
 }
 
-impl MarketClient {
-    pub fn new(proxy: Option<&str>, logger: Option<Arc<dyn Logger>>) -> Result<Self, KitError> {
+impl KitMarketClient {
+    pub fn new(proxy: Option<&str>, logger: Option<Arc<dyn KitLogger>>) -> Result<Self, KitError> {
         let mut builder = reqwest::Client::builder()
             .timeout(Duration::from_secs(30))
             .danger_accept_invalid_certs(true)
@@ -97,7 +97,7 @@ impl MarketClient {
             return Err(KitError::Protocol(format!("price must be > 0, got {}", price_fen)));
         }
 
-        let context_id = context_id_for(appid);
+        let context_id = kit_context_id_for(appid);
         self.log(&format!(
             "sell_item appid={} contextid={} assetid={} price={}",
             appid, context_id, assetid, price_fen
@@ -142,7 +142,7 @@ impl MarketClient {
             text.chars().take(300).collect::<String>()
         ));
 
-        parse_sell_response(&text)
+        kit_parse_sell_response(&text)
     }
 
     /// 撤销挂单。Steam 成功时返回 `[]`（或空体）。
@@ -185,7 +185,7 @@ impl MarketClient {
             .map_err(|e| KitError::Network(format!("read cancel_listing body failed: {}", e)))?;
         self.log(&format!("cancel_listing status={} body={}", status, text));
 
-        if cancel_succeeded(&text) {
+        if kit_cancel_succeeded(&text) {
             Ok(())
         } else if !status.is_success() {
             Err(KitError::Network(format!("cancel_listing HTTP {}: {}", status, text)))
@@ -199,7 +199,7 @@ impl MarketClient {
 }
 
 /// 解析上架响应（纯函数，便于测试）。
-pub fn parse_sell_response(text: &str) -> Result<String, KitError> {
+pub fn kit_parse_sell_response(text: &str) -> Result<String, KitError> {
     if text.contains("maximum wallet balance") || text.contains("钱包余额上限") {
         return Err(KitError::Rejected("超出钱包余额上限".into()));
     }
@@ -229,7 +229,7 @@ pub fn parse_sell_response(text: &str) -> Result<String, KitError> {
 }
 
 /// 撤单成功的判定（纯函数）：Steam 返回 `[]` 或空体。
-pub fn cancel_succeeded(body: &str) -> bool {
+pub fn kit_cancel_succeeded(body: &str) -> bool {
     let t = body.trim();
     t.is_empty() || t == "[]"
 }
@@ -240,38 +240,38 @@ mod tests {
 
     #[test]
     fn context_id_mapping() {
-        assert_eq!(context_id_for(730), "2");
-        assert_eq!(context_id_for(753), "6");
-        assert_eq!(context_id_for(9999), "2");
+        assert_eq!(kit_context_id_for(730), "2");
+        assert_eq!(kit_context_id_for(753), "6");
+        assert_eq!(kit_context_id_for(9999), "2");
     }
 
     #[test]
     fn sell_success_with_listingid() {
-        let out = parse_sell_response(r#"{"success":true,"listingid":"123456789"}"#).unwrap();
+        let out = kit_parse_sell_response(r#"{"success":true,"listingid":"123456789"}"#).unwrap();
         assert_eq!(out, "123456789");
     }
 
     #[test]
     fn sell_success_without_listingid() {
-        let out = parse_sell_response(r#"{"success": true}"#).unwrap();
+        let out = kit_parse_sell_response(r#"{"success": true}"#).unwrap();
         assert_eq!(out, "");
     }
 
     #[test]
     fn sell_wallet_limit_is_rejected() {
-        let e = parse_sell_response(r#"{"success":false,"message":"You cannot sell this item because it would exceed the maximum wallet balance"}"#);
+        let e = kit_parse_sell_response(r#"{"success":false,"message":"You cannot sell this item because it would exceed the maximum wallet balance"}"#);
         assert!(matches!(e, Err(KitError::Rejected(m)) if m.contains("钱包余额上限")));
     }
 
     #[test]
     fn sell_non_json_is_protocol_error() {
-        assert!(matches!(parse_sell_response("<html>"), Err(KitError::Protocol(_))));
+        assert!(matches!(kit_parse_sell_response("<html>"), Err(KitError::Protocol(_))));
     }
 
     #[test]
     fn cancel_success_shapes() {
-        assert!(cancel_succeeded("[]"));
-        assert!(cancel_succeeded("  "));
-        assert!(!cancel_succeeded(r#"{"success":false}"#));
+        assert!(kit_cancel_succeeded("[]"));
+        assert!(kit_cancel_succeeded("  "));
+        assert!(!kit_cancel_succeeded(r#"{"success":false}"#));
     }
 }

@@ -1,4 +1,4 @@
-//! SteamGuardAccount - Steam 守卫账号
+//! KitSteamGuardAccount - Steam 守卫账号
 //!
 //! 实现 Steam Desktop Authenticator 的核心功能
 //! 包括生成二次验证码、获取确认列表、确认操作等
@@ -12,14 +12,14 @@ use serde::{Deserialize, Serialize};
 use sha1::Sha1;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::confirmation::{Confirmation, ConfirmationType};
+use super::confirmation::{KitConfirmation, KitConfirmationType};
 
 /// HMAC-SHA1 类型别名
 type HmacSha1 = Hmac<Sha1>;
 
 /// Steam 会话数据
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SessionData {
+pub struct KitSessionData {
     pub steam_id: String,
     pub access_token: Option<String>,
     pub refresh_token: Option<String>,
@@ -27,7 +27,7 @@ pub struct SessionData {
 
 /// Steam 守卫账号
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SteamGuardAccount {
+pub struct KitSteamGuardAccount {
     /// 账号名
     pub account_name: String,
     /// Steam ID
@@ -39,7 +39,7 @@ pub struct SteamGuardAccount {
     /// 设备 ID
     pub device_id: String,
     /// 会话数据
-    pub session: Option<SessionData>,
+    pub session: Option<KitSessionData>,
     /// 完全注册标志
     pub fully_enrolled: bool,
     /// HTTP 客户端
@@ -47,8 +47,8 @@ pub struct SteamGuardAccount {
     pub client: Option<reqwest::Client>,
 }
 
-impl SteamGuardAccount {
-    /// 创建新的 SteamGuardAccount
+impl KitSteamGuardAccount {
+    /// 创建新的 KitSteamGuardAccount
     pub fn new(account_name: String, shared_secret: String, identity_secret: String, steam_id: String) -> Self {
         let device_id = generate_device_id(&steam_id);
         Self {
@@ -70,7 +70,7 @@ impl SteamGuardAccount {
     }
 
     /// 获取待确认列表
-    pub async fn fetch_confirmations(&self, cookie: &str) -> Result<Vec<Confirmation>, String> {
+    pub async fn fetch_confirmations(&self, cookie: &str) -> Result<Vec<KitConfirmation>, String> {
         if self.identity_secret.is_empty() {
             return Err("identity_secret 为空".to_string());
         }
@@ -123,12 +123,12 @@ impl SteamGuardAccount {
                                 let creator_id = conf.get("creator_id").and_then(|v| v.as_str()).unwrap_or_default().to_string();
                                 
                                 let conf_type = if creator_id.parse::<i64>().unwrap_or(0) > 0 {
-                                    ConfirmationType::Trade
+                                    KitConfirmationType::Trade
                                 } else {
-                                    ConfirmationType::MarketListing
+                                    KitConfirmationType::MarketListing
                                 };
                                 
-                                confirmations.push(Confirmation {
+                                confirmations.push(KitConfirmation {
                                     id: data_confid,
                                     key: nonce,
                                     conf_type,
@@ -152,7 +152,7 @@ impl SteamGuardAccount {
     }
 
     /// 确认单个确认项
-    pub async fn send_confirmation(&self, confirmation: &Confirmation, cookie: &str) -> Result<serde_json::Value, String> {
+    pub async fn send_confirmation(&self, confirmation: &KitConfirmation, cookie: &str) -> Result<serde_json::Value, String> {
         let client = match &self.client {
             Some(c) => c,
             None => return Err("HTTP 客户端未初始化".to_string()),
@@ -196,7 +196,7 @@ impl SteamGuardAccount {
     }
 
     /// 批量确认
-    pub async fn accept_multiple_confirmations(&self, confirmations: &[Confirmation], cookie: &str) -> Result<bool, String> {
+    pub async fn accept_multiple_confirmations(&self, confirmations: &[KitConfirmation], cookie: &str) -> Result<bool, String> {
         if confirmations.is_empty() {
             return Ok(true);
         }
@@ -217,7 +217,7 @@ impl SteamGuardAccount {
 
     /// 获取确认项详情
     /// 返回详情页面 HTML，用于提取 asset_id 或 trade_offer_id
-    pub async fn fetch_confirmation_details(&self, confirmation: &Confirmation, cookie: &str) -> Result<String, String> {
+    pub async fn fetch_confirmation_details(&self, confirmation: &KitConfirmation, cookie: &str) -> Result<String, String> {
         let client = match &self.client {
             Some(c) => c,
             None => return Err("HTTP 客户端未初始化".to_string()),
@@ -262,7 +262,7 @@ impl SteamGuardAccount {
 
     /// 从确认详情 HTML 中提取 asset_id（市场上架）
     /// 参考 steamauto: _get_confirmation_sell_listing_id
-    pub fn extract_asset_id_from_details(html: &str) -> Option<String> {
+    pub fn kit_extract_asset_id_from_details(html: &str) -> Option<String> {
         // 查找 confiteminfo 后面的 JSON
         // 格式: 'confiteminfo', {"id":"xxxxxxxx"}, UserYou
         if let Some(start) = html.find("'confiteminfo', ") {
@@ -280,7 +280,7 @@ impl SteamGuardAccount {
 }
 
 /// 获取 Steam 服务器时间
-pub async fn get_steam_server_time() -> Result<i64, String> {
+pub async fn kit_get_steam_server_time() -> Result<i64, String> {
     let client = reqwest::Client::new();
     let url = "https://api.steampowered.com/ITwoFactorService/QueryTime/v1/";
     

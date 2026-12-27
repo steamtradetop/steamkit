@@ -39,7 +39,7 @@ static LAST_REQ: LazyLock<std::sync::Mutex<HashMap<String, Instant>>> =
 
 /// 限速等待：距同账号上次请求不足 MIN_INTERVAL 则睡到满足间隔。
 /// 这是 Steam 侧的硬性约束（超频会被惩罚数分钟），不是业务策略，故固化在协议层。
-pub async fn pace(key: &str) {
+pub async fn kit_pace(key: &str) {
     loop {
         let wait = {
             let mut map = LAST_REQ.lock().unwrap();
@@ -62,7 +62,7 @@ pub async fn pace(key: &str) {
 }
 
 /// 金额字段转分：新版 API 里金额可能是字符串("340")或数字(30)。
-pub fn price_cents(v: Option<&Value>) -> i64 {
+pub fn kit_price_cents(v: Option<&Value>) -> i64 {
     match v {
         Some(Value::Number(n)) => n
             .as_i64()
@@ -75,7 +75,7 @@ pub fn price_cents(v: Option<&Value>) -> i64 {
 
 /// 提取翻页数据，兼容新旧格式。返回 (items, total, more)。
 /// `collected` = 本轮已累计条数（新格式无 bMore 时用「满 50 条且未取够 total」判断）。
-pub fn extract_page(data: &Value, collected: usize) -> (Vec<Value>, i64, bool) {
+pub fn kit_extract_page(data: &Value, collected: usize) -> (Vec<Value>, i64, bool) {
     let items = data
         .get("rgItems")
         .or_else(|| data.get("rgListings"))
@@ -101,7 +101,7 @@ pub fn extract_page(data: &Value, collected: usize) -> (Vec<Value>, i64, bool) {
 }
 
 /// 限速键：三个扫描共享同一个 cookie 的限速。
-pub fn pace_key(cookie: &str) -> String {
+pub fn kit_pace_key(cookie: &str) -> String {
     cookie
         .split("steamLoginSecure=")
         .nth(1)
@@ -117,7 +117,7 @@ pub fn pace_key(cookie: &str) -> String {
 /// 2. 429/503 冷却 60s 后只重试 1 次（IP 惩罚期间重试会续期，需克制）
 /// 3. 网络错误重试 2 次（5s/10s）
 /// 4. 404/403/401 会话错误不重试（交给上层重登录）
-pub async fn query_action(
+pub async fn kit_query_action(
     client: &reqwest::Client,
     cookie: &str,
     method: &str,
@@ -126,11 +126,11 @@ pub async fn query_action(
     let qp_str = serde_json::to_string(qp)
         .map_err(|e| KitError::Protocol(format!("qp 序列化失败: {}", e)))?;
     let url = "https://steamcommunity.com/market/actions";
-    let key = pace_key(cookie);
+    let key = kit_pace_key(cookie);
 
     let mut last_err = String::new();
     for attempt in 0..3u32 {
-        pace(&key).await;
+        kit_pace(&key).await;
 
         let response = match client
             .get(url)
@@ -203,11 +203,11 @@ pub async fn query_action(
 }
 
 /// SSR 绕行：访问市场 SSR 页，从 `valve-ssr-data` 里取出匹配 `key_first`（及可选 category /
-/// bGetAllData / bCountOnly 过滤）的 `state.data`。返回结构可直接喂 [`extract_page`]。
+/// bGetAllData / bCountOnly 过滤）的 `state.data`。返回结构可直接喂 [`kit_extract_page`]。
 ///
 /// 注意：SSR loader 硬编码 `start=0,count=50`，URL 翻页参数全部被忽略——每次只有第一页。
 #[allow(clippy::too_many_arguments)]
-pub async fn fetch_ssr_query(
+pub async fn kit_fetch_ssr_query(
     client: &reqwest::Client,
     cookie: &str,
     page: &str,
@@ -254,12 +254,12 @@ pub async fn fetch_ssr_query(
         return Err(KitError::Auth("Steam登录失效 (g_steamID = false)".into()));
     }
 
-    let data = extract_ssr_query_data(&html, key_first, category, want_get_all, want_count_only)?;
+    let data = kit_extract_ssr_query_data(&html, key_first, category, want_get_all, want_count_only)?;
     Ok(data)
 }
 
 /// 从 SSR 页面 HTML 中提取匹配 query 的 `state/data`（纯函数，便于测试）。
-pub fn extract_ssr_query_data(
+pub fn kit_extract_ssr_query_data(
     html: &str,
     key_first: &str,
     category: Option<&str>,
@@ -352,10 +352,10 @@ mod tests {
 
     #[test]
     fn price_cents_handles_string_and_number() {
-        assert_eq!(price_cents(Some(&json!("340"))), 340);
-        assert_eq!(price_cents(Some(&json!(30))), 30);
-        assert_eq!(price_cents(None), 0);
-        assert_eq!(price_cents(Some(&json!("  "))), 0);
+        assert_eq!(kit_price_cents(Some(&json!("340"))), 340);
+        assert_eq!(kit_price_cents(Some(&json!(30))), 30);
+        assert_eq!(kit_price_cents(None), 0);
+        assert_eq!(kit_price_cents(Some(&json!("  "))), 0);
     }
 
     #[test]
@@ -365,7 +365,7 @@ mod tests {
             "bMore": true,
             "cTotalListings": 120
         });
-        let (items, total, more) = extract_page(&data, 0);
+        let (items, total, more) = kit_extract_page(&data, 0);
         assert_eq!(items.len(), 2);
         assert_eq!(total, 120);
         assert!(more);
@@ -375,7 +375,7 @@ mod tests {
     fn extract_page_new_format_infers_more() {
         let full: Vec<Value> = (0..50).map(|i| json!({"i": i})).collect();
         let data = json!({ "rgItems": full, "cTotal": 300 });
-        let (items, total, more) = extract_page(&data, 50);
+        let (items, total, more) = kit_extract_page(&data, 50);
         assert_eq!(items.len(), 50);
         assert_eq!(total, 300);
         assert!(more, "满 50 条且未取够总数应继续翻页");
@@ -385,7 +385,7 @@ mod tests {
     fn extract_page_new_format_stops_when_collected_enough() {
         let full: Vec<Value> = (0..50).map(|i| json!({"i": i})).collect();
         let data = json!({ "rgItems": full, "cTotal": 50 });
-        let (_, _, more) = extract_page(&data, 50);
+        let (_, _, more) = kit_extract_page(&data, 50);
         assert!(!more);
     }
 
@@ -405,7 +405,7 @@ mod tests {
             ssr
         );
 
-        let data = extract_ssr_query_data(&html, "QueryMyListings", Some("active"), Some(true), None)
+        let data = kit_extract_ssr_query_data(&html, "QueryMyListings", Some("active"), Some(true), None)
             .unwrap();
         assert_eq!(data.get("cTotal").and_then(Value::as_i64), Some(7));
     }
@@ -419,14 +419,14 @@ mod tests {
             ssr
         );
         assert!(matches!(
-            extract_ssr_query_data(&html, "QueryMyListings", None, None, None),
+            kit_extract_ssr_query_data(&html, "QueryMyListings", None, None, None),
             Err(KitError::Protocol(_))
         ));
     }
 
     #[test]
     fn pace_key_uses_steamid_part() {
-        assert_eq!(pace_key("a=1; steamLoginSecure=7656119%7C%7Cabc"), "7656119");
-        assert_eq!(pace_key("nothing=here"), "nothing=here");
+        assert_eq!(kit_pace_key("a=1; steamLoginSecure=7656119%7C%7Cabc"), "7656119");
+        assert_eq!(kit_pace_key("nothing=here"), "nothing=here");
     }
 }

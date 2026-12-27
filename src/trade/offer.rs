@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::login::Logger;
+use crate::login::KitLogger;
 use crate::KitError;
 
 const SEND_URL: &str = "https://steamcommunity.com/tradeoffer/new/send";
@@ -18,7 +18,7 @@ const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/
 
 /// 报价中的一件物品。
 #[derive(Debug, Clone)]
-pub struct TradeAsset {
+pub struct KitTradeAsset {
     pub appid: i64,
     /// Steam 里 contextid 以字符串形式出现在 JSON 中（如 "2"）
     pub contextid: String,
@@ -26,7 +26,7 @@ pub struct TradeAsset {
     pub amount: i64,
 }
 
-impl TradeAsset {
+impl KitTradeAsset {
     pub fn new(appid: i64, contextid: impl Into<String>, assetid: impl Into<String>, amount: i64) -> Self {
         Self {
             appid,
@@ -39,7 +39,7 @@ impl TradeAsset {
 
 /// 发送结果：成功时尽量给出 tradeofferid，Steam 偶尔返回 HTML 时为空。
 #[derive(Debug, Clone, Default)]
-pub struct OfferSendResult {
+pub struct KitOfferSendResult {
     pub tradeofferid: Option<String>,
     /// 原始响应（截断），便于上层审计
     pub raw: String,
@@ -47,7 +47,7 @@ pub struct OfferSendResult {
 
 /// 从 cookie 串里取 `sessionid`。
 /// 优先 `sessionid=` 键；旧代码曾用 `steamLoginSecure` 兜底，这里保留同样的兜底以避免行为差异。
-pub fn sessionid_from_cookie(cookie: &str) -> Option<String> {
+pub fn kit_sessionid_from_cookie(cookie: &str) -> Option<String> {
     let mut fallback: Option<String> = None;
     for part in cookie.split(';') {
         let part = part.trim();
@@ -68,7 +68,7 @@ pub fn sessionid_from_cookie(cookie: &str) -> Option<String> {
 }
 
 /// 构造 `json_tradeoffer` 字段的 JSON 串（我方给 `assets`，对方为空）。
-pub fn build_offer_json(give: &[TradeAsset]) -> String {
+pub fn kit_build_offer_json(give: &[KitTradeAsset]) -> String {
     let me_assets: Vec<Value> = give
         .iter()
         .map(|a| {
@@ -99,13 +99,13 @@ pub fn build_offer_json(give: &[TradeAsset]) -> String {
 }
 
 /// 报价客户端。只持有 HTTP 客户端与可选日志，不持有凭据。
-pub struct TradeOfferClient {
+pub struct KitTradeOfferClient {
     client: reqwest::Client,
-    logger: Option<Arc<dyn Logger>>,
+    logger: Option<Arc<dyn KitLogger>>,
 }
 
-impl TradeOfferClient {
-    pub fn new(proxy: Option<&str>, logger: Option<Arc<dyn Logger>>) -> Result<Self, KitError> {
+impl KitTradeOfferClient {
+    pub fn new(proxy: Option<&str>, logger: Option<Arc<dyn KitLogger>>) -> Result<Self, KitError> {
         let mut builder = reqwest::Client::builder()
             .timeout(Duration::from_secs(30))
             .danger_accept_invalid_certs(true)
@@ -138,9 +138,9 @@ impl TradeOfferClient {
         cookie: &str,
         sessionid: &str,
         partner_steamid: &str,
-        give: &[TradeAsset],
+        give: &[KitTradeAsset],
         message: &str,
-    ) -> Result<OfferSendResult, KitError> {
+    ) -> Result<KitOfferSendResult, KitError> {
         if cookie.trim().is_empty() {
             return Err(KitError::Auth("missing cookie".into()));
         }
@@ -154,7 +154,7 @@ impl TradeOfferClient {
             return Err(KitError::Protocol("nothing to give".into()));
         }
 
-        let json_offer = build_offer_json(give);
+        let json_offer = kit_build_offer_json(give);
         self.log(&format!(
             "send_offer partner={} items={}",
             partner_steamid,
@@ -211,7 +211,7 @@ impl TradeOfferClient {
             })
             .filter(|s| !s.is_empty());
 
-        Ok(OfferSendResult { tradeofferid, raw })
+        Ok(KitOfferSendResult { tradeofferid, raw })
     }
 
     /// 接受一个待接收的报价。
@@ -341,24 +341,24 @@ mod tests {
     #[test]
     fn sessionid_prefers_sessionid_key() {
         let c = "steamLoginSecure=7656119%7C%7Cabc; sessionid=deadbeef; other=1";
-        assert_eq!(sessionid_from_cookie(c).as_deref(), Some("deadbeef"));
+        assert_eq!(kit_sessionid_from_cookie(c).as_deref(), Some("deadbeef"));
     }
 
     #[test]
     fn sessionid_falls_back_to_login_secure() {
         let c = "steamLoginSecure=7656119%7C%7Cabc; other=1";
-        assert_eq!(sessionid_from_cookie(c).as_deref(), Some("7656119%7C%7Cabc"));
+        assert_eq!(kit_sessionid_from_cookie(c).as_deref(), Some("7656119%7C%7Cabc"));
     }
 
     #[test]
     fn sessionid_absent() {
-        assert_eq!(sessionid_from_cookie("a=1; b=2"), None);
+        assert_eq!(kit_sessionid_from_cookie("a=1; b=2"), None);
     }
 
     #[test]
     fn offer_json_shape() {
-        let assets = vec![TradeAsset::new(730, "2", "12345", 1)];
-        let s = build_offer_json(&assets);
+        let assets = vec![KitTradeAsset::new(730, "2", "12345", 1)];
+        let s = kit_build_offer_json(&assets);
         let v: Value = serde_json::from_str(&s).unwrap();
         assert_eq!(v["newversion"].as_bool(), Some(true));
         assert_eq!(v["version"].as_i64(), Some(2));

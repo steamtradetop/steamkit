@@ -4,7 +4,7 @@
 //! account name + salt).
 //!
 //! IMPORTANT: the salt is NEVER stored in this open-source crate. It is caller-supplied
-//! (see `decrypt_sda` / `encrypt_sda`). The local client manages the salt and keeps it on the
+//! (see `kit_decrypt_sda` / `kit_encrypt_sda`). The local client manages the salt and keeps it on the
 //! user's machine only. The same salt used to encrypt must be used to decrypt.
 
 use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, BlockEncryptMut, KeyInit};
@@ -34,9 +34,9 @@ fn build_aes_key(steamuser: &str, salt: &str) -> [u8; 32] {
 }
 
 /// Encrypt plaintext JSON into the base64 SDA ciphertext stored in SQLite.
-/// Symmetric counterpart of `decrypt_sda`; uses the exact same key derivation, so a value
-/// written here can always be read back by `decrypt_sda` with the same suser + salt.
-pub fn encrypt_sda(plain_json: &str, steamuser: &str, salt: &str) -> Result<String, String> {
+/// Symmetric counterpart of `kit_decrypt_sda`; uses the exact same key derivation, so a value
+/// written here can always be read back by `kit_decrypt_sda` with the same suser + salt.
+pub fn kit_encrypt_sda(plain_json: &str, steamuser: &str, salt: &str) -> Result<String, String> {
     let key = build_aes_key(steamuser, salt);
     // PKCS7 needs up to one extra block for padding.
     let pt_len = plain_json.len();
@@ -52,7 +52,7 @@ pub fn encrypt_sda(plain_json: &str, steamuser: &str, salt: &str) -> Result<Stri
 
 /// Decrypt SDA with a caller-supplied salt. The salt is managed by the caller (local client
 /// or private deployment) and is never hardcoded here.
-pub fn decrypt_sda(sda_base64: &str, steamuser: &str, salt: &str) -> Result<Value, String> {
+pub fn kit_decrypt_sda(sda_base64: &str, steamuser: &str, salt: &str) -> Result<Value, String> {
     let key = build_aes_key(steamuser, salt);
 
     let encrypted = base64::engine::general_purpose::STANDARD
@@ -104,10 +104,10 @@ mod tests {
     fn encrypt_then_decrypt_roundtrip() {
         // Plaintext JSON -> ciphertext -> plaintext must preserve the shared_secret.
         let plain = r#"{"shared_secret":"MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTI=","sessionid":"abc"}"#;
-        let cipher = encrypt_sda(plain, "alice", "my-private-salt").unwrap();
+        let cipher = kit_encrypt_sda(plain, "alice", "my-private-salt").unwrap();
         // Ciphertext is base64, NOT the original JSON.
         assert_ne!(cipher, plain);
-        let back = decrypt_sda(&cipher, "alice", "my-private-salt").unwrap();
+        let back = kit_decrypt_sda(&cipher, "alice", "my-private-salt").unwrap();
         assert_eq!(
             back.get("shared_secret").and_then(|v| v.as_str()),
             Some("MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTI=")
@@ -117,14 +117,14 @@ mod tests {
     #[test]
     fn wrong_salt_cannot_decrypt() {
         let plain = r#"{"shared_secret":"abc"}"#;
-        let cipher = encrypt_sda(plain, "alice", "salt-a").unwrap();
+        let cipher = kit_encrypt_sda(plain, "alice", "salt-a").unwrap();
         // A different salt must fail to decrypt (PKCS7 padding check fails or JSON invalid).
-        assert!(decrypt_sda(&cipher, "alice", "salt-b").is_err());
+        assert!(kit_decrypt_sda(&cipher, "alice", "salt-b").is_err());
     }
 
     #[test]
     fn encrypt_output_is_valid_base64() {
-        let cipher = encrypt_sda(r#"{"a":1}"#, "bob", "salt").unwrap();
+        let cipher = kit_encrypt_sda(r#"{"a":1}"#, "bob", "salt").unwrap();
         assert!(base64::engine::general_purpose::STANDARD
             .decode(&cipher)
             .is_ok());

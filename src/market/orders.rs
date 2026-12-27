@@ -10,13 +10,13 @@
 
 use serde_json::Value;
 
-use super::actions::{self, extract_page, price_cents};
-use super::MarketClient;
+use super::actions::{self, kit_extract_page, kit_price_cents};
+use super::KitMarketClient;
 use crate::KitError;
 
 /// 一条在售挂单。
 #[derive(Debug, Clone, Default)]
-pub struct SellOrder {
+pub struct KitSellOrder {
     pub listingid: String,
     pub assetid: String,
     pub hashname: String,
@@ -28,8 +28,8 @@ pub struct SellOrder {
 
 /// 一次在售扫描结果。
 #[derive(Debug, Clone, Default)]
-pub struct SellOrderScan {
-    pub orders: Vec<SellOrder>,
+pub struct KitSellOrderScan {
+    pub orders: Vec<KitSellOrder>,
     pub total: i64,
     /// SSR fallback 只取到前 50 条时为 true
     pub incomplete: bool,
@@ -37,7 +37,7 @@ pub struct SellOrderScan {
 
 /// 一条求购单。
 #[derive(Debug, Clone, Default)]
-pub struct BuyOrder {
+pub struct KitBuyOrder {
     pub orderid: String,
     pub hashname: String,
     /// 下单价（分）
@@ -50,14 +50,14 @@ pub struct BuyOrder {
 
 /// 一次求购扫描结果。
 #[derive(Debug, Clone, Default)]
-pub struct BuyOrderScan {
-    pub orders: Vec<BuyOrder>,
+pub struct KitBuyOrderScan {
+    pub orders: Vec<KitBuyOrder>,
     pub incomplete: bool,
 }
 
 /// 钱包余额（分）。
 #[derive(Debug, Clone, Default)]
-pub struct WalletInfo {
+pub struct KitWalletInfo {
     pub balance_fen: i64,
     pub delayed_fen: i64,
 }
@@ -74,8 +74,8 @@ fn count_of(v: Option<&Value>) -> i64 {
     }
 }
 
-/// `rgItems` 单条 → 在售挂单（`query_action` 与 SSR 结构一致，共用）。
-pub fn map_listing_item(item: &Value) -> Option<SellOrder> {
+/// `rgItems` 单条 → 在售挂单（`kit_query_action` 与 SSR 结构一致，共用）。
+pub fn kit_map_listing_item(item: &Value) -> Option<KitSellOrder> {
     let listing = item.get("listing")?;
     let listingid = listing
         .get("listingid")
@@ -105,14 +105,14 @@ pub fn map_listing_item(item: &Value) -> Option<SellOrder> {
         .to_string();
 
     // 价格：converted_price（钱包币种）优先，回退 price
-    let converted = price_cents(listing.get("converted_price"));
+    let converted = kit_price_cents(listing.get("converted_price"));
     let price_fen = if converted > 0 {
         converted
     } else {
-        price_cents(listing.get("price"))
+        kit_price_cents(listing.get("price"))
     };
 
-    Some(SellOrder {
+    Some(KitSellOrder {
         listingid,
         assetid,
         hashname,
@@ -122,7 +122,7 @@ pub fn map_listing_item(item: &Value) -> Option<SellOrder> {
 }
 
 /// `rgItems` 单条 → 求购单（两处结构一致，共用）。
-pub fn map_buy_order(item: &Value) -> Option<BuyOrder> {
+pub fn kit_map_buy_order(item: &Value) -> Option<KitBuyOrder> {
     let order = item.get("order")?;
     let orderid = order
         .get("buy_orderid")
@@ -132,31 +132,31 @@ pub fn map_buy_order(item: &Value) -> Option<BuyOrder> {
     if orderid.is_empty() {
         return None;
     }
-    Some(BuyOrder {
+    Some(KitBuyOrder {
         orderid,
         hashname: order
             .get("hash_name")
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string(),
-        buyval_fen: price_cents(order.get("price")),
+        buyval_fen: kit_price_cents(order.get("price")),
         num: count_of(order.get("quantity")),
         newnum: count_of(order.get("quantity_remaining")),
     })
 }
 
-impl MarketClient {
+impl KitMarketClient {
     fn market_log(&self, msg: &str) {
         self.log(msg);
     }
 
     /// 在售挂单全量扫描（最多 100 页 × 50 条；首页 429 时 SSR fallback 前 50 条）。
-    pub async fn fetch_sell_orders(&self, cookie: &str) -> Result<SellOrderScan, KitError> {
+    pub async fn fetch_sell_orders(&self, cookie: &str) -> Result<KitSellOrderScan, KitError> {
         if cookie.trim().is_empty() {
             return Err(KitError::Auth("missing cookie".into()));
         }
 
-        let mut orders: Vec<SellOrder> = Vec::new();
+        let mut orders: Vec<KitSellOrder> = Vec::new();
         let mut start: i64 = 0;
         let mut total: i64 = 0;
 
@@ -167,7 +167,7 @@ impl MarketClient {
                 serde_json::json!({"bGetAllData": true, "category": "active"}),
             ];
 
-            let data = match actions::query_action(&self.client, cookie, "QueryMyListings", &qp).await {
+            let data = match actions::kit_query_action(&self.client, cookie, "QueryMyListings", &qp).await {
                 Ok(d) => d,
                 Err(e) if is_limited(&e) && page == 0 && orders.is_empty() => {
                     self.market_log("QueryMyListings 429(端点惩罚), fallback SSR activelistings");
@@ -176,7 +176,7 @@ impl MarketClient {
                 Err(e) => return Err(e),
             };
 
-            let (items, ctotal, more) = extract_page(&data, orders.len());
+            let (items, ctotal, more) = kit_extract_page(&data, orders.len());
             total = ctotal;
             self.market_log(&format!(
                 "QueryMyListings start={} 返回{}条 cTotal={}",
@@ -186,7 +186,7 @@ impl MarketClient {
             ));
 
             for item in &items {
-                if let Some(o) = map_listing_item(item) {
+                if let Some(o) = kit_map_listing_item(item) {
                     orders.push(o);
                 }
             }
@@ -203,7 +203,7 @@ impl MarketClient {
             orders.len(),
             total
         ));
-        Ok(SellOrderScan {
+        Ok(KitSellOrderScan {
             orders,
             total,
             incomplete: false,
@@ -211,8 +211,8 @@ impl MarketClient {
     }
 
     /// SSR fallback：只能取前 50 条；`cTotal` 大于取到条数时 `incomplete=true`。
-    async fn fetch_sell_orders_ssr(&self, cookie: &str) -> Result<SellOrderScan, KitError> {
-        let data = actions::fetch_ssr_query(
+    async fn fetch_sell_orders_ssr(&self, cookie: &str) -> Result<KitSellOrderScan, KitError> {
+        let data = actions::kit_fetch_ssr_query(
             &self.client,
             cookie,
             "activelistings",
@@ -223,8 +223,8 @@ impl MarketClient {
         )
         .await?;
 
-        let (items, total, _more) = extract_page(&data, 0);
-        let orders: Vec<SellOrder> = items.iter().filter_map(map_listing_item).collect();
+        let (items, total, _more) = kit_extract_page(&data, 0);
+        let orders: Vec<KitSellOrder> = items.iter().filter_map(kit_map_listing_item).collect();
         let incomplete = (total as usize) > orders.len();
         if incomplete {
             self.market_log(&format!(
@@ -233,7 +233,7 @@ impl MarketClient {
                 total
             ));
         }
-        Ok(SellOrderScan {
+        Ok(KitSellOrderScan {
             orders,
             total,
             incomplete,
@@ -241,12 +241,12 @@ impl MarketClient {
     }
 
     /// 求购单全量扫描（最多 40 页 × 50 条；首页 429 时 SSR fallback 前 50 条）。
-    pub async fn fetch_buy_orders(&self, cookie: &str) -> Result<BuyOrderScan, KitError> {
+    pub async fn fetch_buy_orders(&self, cookie: &str) -> Result<KitBuyOrderScan, KitError> {
         if cookie.trim().is_empty() {
             return Err(KitError::Auth("missing cookie".into()));
         }
 
-        let mut orders: Vec<BuyOrder> = Vec::new();
+        let mut orders: Vec<KitBuyOrder> = Vec::new();
         let mut start: i64 = 0;
 
         for page in 0..40u32 {
@@ -256,12 +256,12 @@ impl MarketClient {
                 Value::Bool(true),
             ];
 
-            let data = match actions::query_action(&self.client, cookie, "QueryMyBuyOrders", &qp).await
+            let data = match actions::kit_query_action(&self.client, cookie, "QueryMyBuyOrders", &qp).await
             {
                 Ok(d) => d,
                 Err(e) if is_limited(&e) && page == 0 && orders.is_empty() => {
                     self.market_log("QueryMyBuyOrders 429(端点惩罚), fallback SSR buyorders");
-                    let d = actions::fetch_ssr_query(
+                    let d = actions::kit_fetch_ssr_query(
                         &self.client,
                         cookie,
                         "buyorders",
@@ -271,8 +271,8 @@ impl MarketClient {
                         Some(false),
                     )
                     .await?;
-                    let (items, total, _more) = extract_page(&d, 0);
-                    let o: Vec<BuyOrder> = items.iter().filter_map(map_buy_order).collect();
+                    let (items, total, _more) = kit_extract_page(&d, 0);
+                    let o: Vec<KitBuyOrder> = items.iter().filter_map(kit_map_buy_order).collect();
                     let incomplete = (total as usize) > o.len();
                     if incomplete {
                         self.market_log(&format!(
@@ -281,7 +281,7 @@ impl MarketClient {
                             total
                         ));
                     }
-                    return Ok(BuyOrderScan {
+                    return Ok(KitBuyOrderScan {
                         orders: o,
                         incomplete,
                     });
@@ -289,7 +289,7 @@ impl MarketClient {
                 Err(e) => return Err(e),
             };
 
-            let (items, _total, more) = extract_page(&data, orders.len());
+            let (items, _total, more) = kit_extract_page(&data, orders.len());
             self.market_log(&format!(
                 "QueryMyBuyOrders start={} 返回{}条",
                 start,
@@ -297,7 +297,7 @@ impl MarketClient {
             ));
 
             for item in &items {
-                if let Some(o) = map_buy_order(item) {
+                if let Some(o) = kit_map_buy_order(item) {
                     orders.push(o);
                 }
             }
@@ -310,19 +310,19 @@ impl MarketClient {
         }
 
         self.market_log(&format!("求购扫描完成 {} 条", orders.len()));
-        Ok(BuyOrderScan {
+        Ok(KitBuyOrderScan {
             orders,
             incomplete: false,
         })
     }
 
     /// 钱包余额（分）。`balance` 字段缺失时报错，避免把 0 写进快照盖掉真实余额。
-    pub async fn fetch_wallet(&self, cookie: &str) -> Result<WalletInfo, KitError> {
+    pub async fn fetch_wallet(&self, cookie: &str) -> Result<KitWalletInfo, KitError> {
         if cookie.trim().is_empty() {
             return Err(KitError::Auth("missing cookie".into()));
         }
 
-        let data = actions::fetch_ssr_query(
+        let data = actions::kit_fetch_ssr_query(
             &self.client,
             cookie,
             "buyorders",
@@ -339,9 +339,9 @@ impl MarketClient {
             ));
         }
 
-        Ok(WalletInfo {
-            balance_fen: price_cents(data.get("balance")),
-            delayed_fen: price_cents(data.get("delayed_balance")),
+        Ok(KitWalletInfo {
+            balance_fen: kit_price_cents(data.get("balance")),
+            delayed_fen: kit_price_cents(data.get("delayed_balance")),
         })
     }
 }
@@ -362,7 +362,7 @@ mod tests {
             },
             "description": { "market_hash_name": "AK-47 | Test" }
         });
-        let o = map_listing_item(&item).unwrap();
+        let o = kit_map_listing_item(&item).unwrap();
         assert_eq!(o.listingid, "L1");
         assert_eq!(o.assetid, "A1");
         assert_eq!(o.price_fen, 340);
@@ -375,13 +375,13 @@ mod tests {
             "listing": { "listingid": "L2", "price": 299, "asset": { "id": "A2" } },
             "description": { "market_hash_name": "X" }
         });
-        assert_eq!(map_listing_item(&item).unwrap().price_fen, 299);
+        assert_eq!(kit_map_listing_item(&item).unwrap().price_fen, 299);
     }
 
     #[test]
     fn map_listing_requires_listingid() {
         let item = json!({ "listing": { "price": 100 } });
-        assert!(map_listing_item(&item).is_none());
+        assert!(kit_map_listing_item(&item).is_none());
     }
 
     #[test]
@@ -395,7 +395,7 @@ mod tests {
                 "quantity_remaining": 2
             }
         });
-        let o = map_buy_order(&item).unwrap();
+        let o = kit_map_buy_order(&item).unwrap();
         assert_eq!(o.orderid, "B1");
         assert_eq!(o.buyval_fen, 199);
         assert_eq!(o.num, 3);
@@ -404,6 +404,6 @@ mod tests {
 
     #[test]
     fn map_buy_order_requires_id() {
-        assert!(map_buy_order(&json!({ "order": { "hash_name": "x" } })).is_none());
+        assert!(kit_map_buy_order(&json!({ "order": { "hash_name": "x" } })).is_none());
     }
 }

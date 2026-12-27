@@ -5,13 +5,13 @@
 //! - [`steam_guard`]：SDA（shared_secret / identity_secret）算法 —— 验证码生成、
 //!   拉取待确认列表、确认单条 / 批量确认、读确认详情
 //!
-//! 凭据一律由调用方通过 `SteamGuardAccount::new` 传入，本库不读取、不保存、不落库。
+//! 凭据一律由调用方通过 `KitSteamGuardAccount::new` 传入，本库不读取、不保存、不落库。
 //! 何时确认、确认哪些、失败怎么办，属于使用方的决策层。
 
 pub mod confirmation;
 pub mod offer;
 pub mod steam_guard;
 
-pub use confirmation::{Confirmation, ConfirmationType};
-pub use offer::{sessionid_from_cookie, OfferSendResult, TradeAsset, TradeOfferClient};
-pub use steam_guard::{SessionData, SteamGuardAccount};
+pub use confirmation::{KitConfirmation, KitConfirmationType};
+pub use offer::{kit_sessionid_from_cookie, KitOfferSendResult, KitTradeAsset, KitTradeOfferClient};
+pub use steam_guard::{KitSessionData, KitSteamGuardAccount};

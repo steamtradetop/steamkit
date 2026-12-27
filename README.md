@@ -52,6 +52,21 @@ AGPL 会传染到依赖它的闭源产品，导致私有仓必须整体开源。
 
 凭据一律由调用方传入；存储、日志、代理选择、cookie 落库、重试与风控策略全部留给使用方。
 
+## 符号命名规约
+
+本库所有公开符号都带固定前缀，**与使用方（私有仓、公开仓旧代码）现有名字刻意错开**，这样接入时可以逐个动作替换，两边的旧实现与新库长期并存也不会撞名：
+
+| 类别 | 前缀 | 例子 |
+|---|---|---|
+| 类型 / trait | `Kit` | `KitMarketClient`、`KitInventoryScanner`、`KitLogger` |
+| 自由函数 | `kit_` | `kit_parse_inventory_body`、`kit_decrypt_sda` |
+| 常量 | `KIT_` | `KIT_CONTEXT_SELLING` |
+| 错误 | `Kit` | `KitError`、`KitResult<T>`、`KitLoginError` |
+
+方法名不加前缀（挂在各自的 client 类型上），保持与协议动作同名。
+
+例外：`login::proto` 下的 protobuf 类型保留协议原名（`CAuthenticationBeginAuthSessionViaCredentialsRequest` 等），改名会偏离 Steam 协议定义；它们是 prost 生成物，只在本库内部与 `login::proto` 命名空间里使用。
+
 ## 协议
 
 MIT，见 `LICENSE`。
