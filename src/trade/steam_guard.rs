@@ -10,7 +10,6 @@ use hmac::{Hmac, Mac};
 use reqwest;
 use serde::{Deserialize, Serialize};
 use sha1::Sha1;
-use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::confirmation::{Confirmation, ConfirmationType};
