@@ -9,6 +9,7 @@
 //! 依赖约束：本库只依赖公开 crate，禁止引入私有基础库；也不得反向依赖
 //! 公开仓应用层或私有仓，否则两方都无法共用。
 
+pub mod buff;
 pub mod inventory;
 pub mod login;
 pub mod market;
